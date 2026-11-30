@@ -760,6 +760,20 @@ class TransferApplyTest < Minitest::Test
     assert_equal '2026-02-02T00:00:00Z', forum.fields[2]['society_resolved_at']
     assert_equal SMART3.downcase, forum.fields[2]['wallet_address']
   end
+
+  # A lookup that failed for the old address in the last hour must not hold
+  # back the first lookup for the new one.
+  def test_transfer_clears_a_recent_failed_lookup_attempt
+    forum = FakeForum.new.add_wallet_user(1, EOA2_UID)
+    forum.fields[1]['society_attempted_at'] = Time.now.utc.iso8601
+    transfer(forum, apply: true).run
+    refute forum.fields[1].key?('society_attempted_at')
+    refute forum.fields[1].key?('society_resolved_at')
+  end
+
+  def test_backup_restore_covers_the_failed_lookup_attempt
+    assert_includes REWRITE::TRANSFER_FIELDS, 'society_attempted_at'
+  end
 end
 
 class TransferMergeTest < Minitest::Test

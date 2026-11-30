@@ -143,7 +143,18 @@ setting the token, `rake 'siwe:refresh_society'` shows which members' names
 would change (dry run) and `rake 'siwe:refresh_society[false]'` applies it,
 moving members who were defaulted to their wallet address onto their Society
 name. A member's Light Account is looked up first; when it has no profile, the
-owner wallet in `siwe_owner_address` is looked up as well.
+owner wallet in `siwe_owner_address` is used instead.
+
+Lookups use the gateway's registered `Users` operation with
+`where: {id_in: [...]}`: one request carries the Light Account and owner
+addresses of up to 32 members (64 ids, the gateway's limit), so a sign-in costs
+one request and `refresh_society` about one per 32 members. The wallet row
+wins over the owner row. If a batch request fails (for example on a gateway
+whose `Users` policy does not allow `id_in` yet), those members are looked up
+one address at a time with the `User` operation and then RPC, as before. Both
+documents in `lib/discourse_siwe/identity_resolver.rb` are copies of the
+gateway registry, and a unit test compares them (and the `Users` policy's
+`id_in` and array limit) when the subgraph repo sits next to this one.
 
 ## Groups follow badges
 
@@ -373,8 +384,8 @@ SOCIETY_ADDRESS=0x... \
 for f in test/*_unit_test.rb; do ruby -r./test/support/pure_keccak -rtime "$f"; done
 ```
 
-The test that compares the embedded Badges query with the query gateway's
-registry skips unless `web3-app-subgraph` is checked out next to this repo
+The tests that compare the embedded Badges, User and Users queries with the
+query gateway's registry skip unless `web3-app-subgraph` is checked out next to this repo
 (`../web3-app-subgraph`). `.github/workflows/plugin-tests.yml` runs all unit
 tests on pushes and pull requests that touch `lib/`, `test/` or `plugin.rb`,
 with the subgraph checked out next to the plugin (its `main` for plugin
@@ -471,8 +482,10 @@ Discourse username itself is never rewritten after account creation.
 For returning users, the login path does not block on network calls. It only
 cheaply refreshes ENS from the already-resolved `auth_token.info` and queues a
 throttled `RefreshSiweIdentity` background job to update Society data at most
-once every 24 hours. This keeps logins fast even if Society Protocol's
-subgraph or RPC is slow or unavailable.
+once every 24 hours. A lookup that fails records `society_attempted_at` and is
+not tried again for an hour, so an outage does not turn every sign-in into
+another lookup. This keeps logins fast even if Society Protocol's subgraph or
+RPC is slow or unavailable.
 
 ### Display-identity toggle
 

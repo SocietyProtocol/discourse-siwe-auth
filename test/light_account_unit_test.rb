@@ -330,6 +330,23 @@ class AddressMoveTest < Minitest::Test
   end
 end
 
+# resolve_with_owner reads these. RPC mode keeps it on the per-address path,
+# which is what these tests stub (the batched subgraph path is covered in
+# society_lookup_unit_test.rb).
+module SiteSetting
+  def self.siwe_society_enabled
+    true
+  end
+
+  def self.siwe_identity_resolution_mode
+    'rpc'
+  end
+
+  def self.siwe_society_subgraph_url
+    ''
+  end
+end
+
 class SocietyOwnerFallbackTest < Minitest::Test
   RESOLVER = DiscourseSiwe::IdentityResolver
 

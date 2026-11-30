@@ -38,8 +38,10 @@ module DiscourseSiwe
     REWRITE = SmartAccountRewrite
     Refused = Class.new(StandardError)
 
-    # Set by the transfer so a fresh Society lookup runs at the next sign-in.
-    STALE_FIELDS = %w[society_resolved_at].freeze
+    # Cleared by the transfer so a fresh Society lookup runs at the next
+    # sign-in. society_attempted_at goes too: a lookup that failed for the old
+    # address must not hold back the first lookup for the new one.
+    STALE_FIELDS = %w[society_resolved_at society_attempted_at].freeze
 
     attr_reader :counts
 
