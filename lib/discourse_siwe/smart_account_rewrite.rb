@@ -494,7 +494,9 @@ module DiscourseSiwe
     RUN_ID_RE = /\A[0-9a-z_]{1,24}\z/.freeze
 
     # Custom fields the transfer itself writes or deletes.
-    TRANSFER_FIELDS = %w[wallet_address siwe_owner_address society_resolved_at].freeze
+    TRANSFER_FIELDS = %w[
+      wallet_address siwe_owner_address society_resolved_at society_attempted_at
+    ].freeze
 
     SIWE_USER_IDS_SQL =
       "SELECT user_id FROM user_associated_accounts WHERE provider_name = 'siwe' AND user_id IS NOT NULL"

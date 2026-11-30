@@ -398,6 +398,13 @@ class StoreSocietyTest < Minitest::Test
     refute_equal '2026-01-01T00:00:00Z', u.custom_fields['society_resolved_at']
   end
 
+  def test_successful_lookup_clears_the_failed_attempt_time
+    u = user
+    u.custom_fields['society_attempted_at'] = '2026-01-02T00:00:00Z'
+    assert DiscourseSiwe::IdentityStore.store_society(u, name: 'Ada')
+    assert_nil u.custom_fields['society_attempted_at']
+  end
+
   def at(seconds_ago)
     (Time.now.utc - seconds_ago).iso8601
   end

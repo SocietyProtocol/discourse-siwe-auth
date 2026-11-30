@@ -37,6 +37,7 @@ module DiscourseSiwe
       user.custom_fields['society_avatar']  = society&.[](:avatar)
       user.custom_fields['society_bio']     = society&.[](:bio)
       user.custom_fields['society_resolved_at'] = Time.now.utc.iso8601
+      user.custom_fields['society_attempted_at'] = nil
       true
     end
 
