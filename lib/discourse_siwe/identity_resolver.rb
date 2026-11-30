@@ -111,7 +111,12 @@ module DiscourseSiwe
       data = Array(body.dig('data', 'users')).find { |row| row.is_a?(Hash) && row['id'].to_s.downcase == @wallet_address }
       return nil unless data
 
-      profile = data['profile'] || {}
+      # A wallet can have a User row (from another badge) before its profile
+      # mint is indexed. Treat that as "not found" so RPC answers instead of
+      # caching a profile-less identity for the stale window.
+      profile = data['profile'].is_a?(Hash) ? data['profile'] : {}
+      return nil if profile['id'].to_s.strip.empty?
+
       metadata = data['metadata'] || {}
       {
         badge_id: profile['id'],

@@ -128,13 +128,19 @@ class IdentityResolverGatewayTest < Minitest::Test
 
   def test_falls_back_to_metadata_fields
     row = user_row('name' => '', 'bio' => nil, 'imageUrl' => nil,
-                   'metadata' => { 'name' => 'Meta', 'bio' => 'Meta bio', 'imageUrl' => 'https://x.example/a.png' },
-                   'profile' => nil)
+                   'metadata' => { 'name' => 'Meta', 'bio' => 'Meta bio', 'imageUrl' => 'https://x.example/a.png' })
     result, _fake = with_response(200, { data: { users: [row] } })
-    assert_nil result[:badge_id]
+    assert_equal '42', result[:badge_id]
     assert_equal 'Meta', result[:name]
     assert_equal 'Meta bio', result[:bio]
     assert_equal 'https://x.example/a.png', result[:avatar]
+  end
+
+  def test_row_without_profile_returns_nil_so_rpc_takes_over
+    result, _fake = with_response(200, { data: { users: [user_row('profile' => nil)] } })
+    assert_nil result
+    result, _fake = with_response(200, { data: { users: [user_row('profile' => { 'id' => '' })] } })
+    assert_nil result
   end
 
   def test_unknown_user_returns_nil
