@@ -17,9 +17,21 @@ module DiscourseSiwe
       EthRpc.keccak256('profileBadgeId(address)')[0, 4]
     ).freeze
 
+    # The production query gateway only runs persisted documents, matched by
+    # operation name and by the exact canonical text, and it needs a bearer
+    # token. This is the registered `Users` document (web3-app-subgraph
+    # infra/query-gateway/generated/registry.js); change it only together with
+    # the registry. Filtering on `id` keeps it to one light row per lookup.
+    USER_OPERATION = 'Users'
     USER_QUERY = <<~GRAPHQL
-      query GetUser($id: ID!) {
-        user(id: $id) {
+      query Users($first: Int!, $skip: Int!, $orderBy: User_orderBy!, $orderDirection: OrderDirection!, $where: User_filter) {
+        users(
+          first: $first
+          skip: $skip
+          orderBy: $orderBy
+          orderDirection: $orderDirection
+          where: $where
+        ) {
           id
           name
           bio
@@ -31,10 +43,6 @@ module DiscourseSiwe
           }
           profile {
             id
-            name
-            description
-            imageUrl
-            uri
           }
         }
       }
@@ -71,33 +79,57 @@ module DiscourseSiwe
       http.open_timeout = 10
       http.read_timeout = 10
 
-      req = Net::HTTP::Post.new(
-        uri.path.empty? ? '/' : uri.path,
-        'Content-Type' => 'application/json'
-      )
-      req.body = { query: USER_QUERY, variables: { id: @wallet_address } }.to_json
+      headers = { 'Content-Type' => 'application/json' }
+      token = subgraph_token
+      headers['Authorization'] = "Bearer #{token}" unless token.empty?
 
-      data = JSON.parse(http.request(req).body).dig('data', 'user')
+      req = Net::HTTP::Post.new(uri.path.empty? ? '/' : uri.path, headers)
+      req.body = {
+        query: USER_QUERY,
+        operationName: USER_OPERATION,
+        variables: {
+          first: 1,
+          skip: 0,
+          orderBy: 'name',
+          orderDirection: 'asc',
+          where: { id: @wallet_address },
+        },
+      }.to_json
+
+      response = http.request(req)
+      unless response.code.to_i == 200
+        log_warn("[discourse-siwe-auth] Society subgraph HTTP #{response.code}")
+        return nil
+      end
+
+      body = JSON.parse(response.body)
+      if body['errors'].is_a?(Array) && !body['errors'].empty?
+        log_warn("[discourse-siwe-auth] Society subgraph error: #{body['errors'].first.inspect}")
+        return nil
+      end
+
+      data = Array(body.dig('data', 'users')).find { |row| row.is_a?(Hash) && row['id'].to_s.downcase == @wallet_address }
       return nil unless data
 
       profile = data['profile'] || {}
       metadata = data['metadata'] || {}
       {
         badge_id: profile['id'],
-        name:   first_non_empty(data['name'], metadata['name'], profile['name']),
-        bio:    first_non_empty(data['bio'], metadata['bio'], profile['description']),
+        name:   first_non_empty(data['name'], metadata['name']),
+        bio:    first_non_empty(data['bio'], metadata['bio']),
         avatar: normalize_url(
-          first_non_empty(
-            data['imageUrl'],
-            metadata['imageUrl'],
-            profile['imageUrl'],
-          )
+          first_non_empty(data['imageUrl'], metadata['imageUrl'])
         ),
-        uri:    profile['uri'],
+        uri:    nil,
       }
     rescue StandardError => e
       log_warn("[discourse-siwe-auth] Society subgraph error: #{e.message}")
       nil
+    end
+
+    def subgraph_token
+      value = SiteSetting.respond_to?(:siwe_society_subgraph_token) ? SiteSetting.siwe_society_subgraph_token : ''
+      value.to_s.strip
     end
 
     def via_rpc
