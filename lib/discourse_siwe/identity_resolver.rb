@@ -115,10 +115,44 @@ module DiscourseSiwe
       }
     GRAPHQL
 
+    # The registered `Users` document (same registry). It selects exactly the
+    # fields this resolver reads, so a batch of addresses costs one light
+    # request instead of one heavy `User` request each. Its where filter takes
+    # id_in on the gateway's staging policy (up to 64 values per array).
+    USERS_OPERATION = 'Users'
+    USERS_QUERY = <<~GRAPHQL
+      query Users($first: Int!, $skip: Int!, $orderBy: User_orderBy!, $orderDirection: OrderDirection!, $where: User_filter) {
+        users(
+          first: $first
+          skip: $skip
+          orderBy: $orderBy
+          orderDirection: $orderDirection
+          where: $where
+        ) {
+          id
+          name
+          bio
+          imageUrl
+          metadata {
+            name
+            bio
+            imageUrl
+          }
+          profile {
+            id
+          }
+        }
+      }
+    GRAPHQL
+
+    # The gateway's maxArrayLength for the Users policy.
+    MAX_IDS_PER_REQUEST = 64
+
     # Returned instead of nil when a lookup could not be completed (network
     # error, gateway rejection, bad response). nil means "looked it up and
     # there is no profile"; this means "unknown, change nothing".
     LOOKUP_FAILED = :lookup_failed
+    ADDRESS_RE = /\A0x[0-9a-fA-F]{40}\z/.freeze
     FILEBASE_GATEWAY = 'https://ipfs.filebase.io/ipfs/'
 
     def self.resolve(wallet_address)
@@ -131,16 +165,112 @@ module DiscourseSiwe
     # Returns a profile hash, nil when there is no profile, or LOOKUP_FAILED
     # when the answer is unknown (callers must then keep what they have).
     def self.resolve_with_owner(wallet_address, owner_address)
-      society = resolve(wallet_address)
-      return society if profile?(society)
-      return society if owner_address.to_s.strip.empty?
-      return society if owner_address.to_s.downcase == wallet_address.to_s.downcase
+      resolve_many([[wallet_address, owner_address]]).first
+    end
 
-      from_owner = resolve(owner_address)
+    # Resolves many [wallet, owner] pairs, returning one result per pair in
+    # the same order (each as resolve_with_owner would answer it).
+    #
+    # With the subgraph configured, the wallet and owner addresses of up to
+    # MAX_IDS_PER_REQUEST / 2 members go out as one `Users` request with
+    # where: { id_in: [...] }, and the wallet row wins over the owner row.
+    # When such a request fails (gateway down, or a gateway whose Users policy
+    # does not allow id_in yet), those pairs take the per-address path, which
+    # is the `User` document and then RPC, exactly as before batching.
+    def self.resolve_many(pairs)
+      pairs = pairs.map { |wallet, owner| [wallet.to_s.downcase, owner.to_s.strip.downcase] }
+      return pairs.map { |wallet, owner| resolve_each(wallet, owner) } unless batch_lookup?
+
+      results = Array.new(pairs.size)
+      batches_of(pairs).each do |indexes, ids|
+        rows = fetch_users(ids)
+        indexes.each do |i|
+          wallet, owner = pairs[i]
+          results[i] =
+            if rows == LOOKUP_FAILED
+              resolve_each(wallet, owner)
+            else
+              pick(rows[wallet] && profile_from_row(rows[wallet]),
+                   owner_lookup?(wallet, owner),
+                   rows[owner] && profile_from_row(rows[owner]))
+            end
+        end
+      end
+      results
+    end
+
+    # The rule shared by both paths: the wallet's profile first, then the
+    # owner's; no profile on either is nil unless either lookup failed.
+    def self.pick(society, owner_lookup, from_owner)
+      return society if profile?(society)
+      return society unless owner_lookup
       return from_owner if profile?(from_owner)
 
-      # No profile on either address; if either lookup failed we cannot say so.
       [society, from_owner].include?(LOOKUP_FAILED) ? LOOKUP_FAILED : nil
+    end
+
+    def self.owner_lookup?(wallet, owner)
+      owner = owner.to_s.strip.downcase
+      !owner.empty? && owner != wallet.to_s.downcase
+    end
+
+    # The per-address path: one `User` request (then RPC) per address.
+    def self.resolve_each(wallet, owner)
+      society = resolve(wallet)
+      return society if profile?(society)
+      return society unless owner_lookup?(wallet, owner)
+
+      pick(society, true, resolve(owner))
+    end
+
+    def self.batch_lookup?
+      SiteSetting.siwe_society_enabled &&
+        SiteSetting.siwe_identity_resolution_mode == 'subgraph' &&
+        !SiteSetting.siwe_society_subgraph_url.to_s.strip.empty?
+    end
+
+    # Groups pair indexes so that each group's distinct valid addresses fit
+    # in one request. Returns [[indexes, ids], ...].
+    def self.batches_of(pairs)
+      batches = []
+      indexes = []
+      ids = []
+      pairs.each_with_index do |(wallet, owner), i|
+        wanted = [wallet]
+        wanted << owner if owner_lookup?(wallet, owner)
+        wanted = wanted.select { |a| a.match?(ADDRESS_RE) }
+        extra = wanted - ids
+        if ids.size + extra.size > MAX_IDS_PER_REQUEST
+          batches << [indexes, ids]
+          indexes = []
+          ids = []
+          extra = wanted
+        end
+        indexes << i
+        ids.concat(extra)
+      end
+      batches << [indexes, ids] unless indexes.empty?
+      batches
+    end
+
+    # { id => row } for the given lowercase addresses (a missing id means no
+    # User entity), or LOOKUP_FAILED.
+    def self.fetch_users(ids)
+      return {} if ids.empty?
+
+      data = new(nil).post_subgraph(USERS_OPERATION, USERS_QUERY, {
+        first: ids.size, skip: 0, orderBy: 'name', orderDirection: 'asc', where: { id_in: ids },
+      })
+      return LOOKUP_FAILED if data == LOOKUP_FAILED
+
+      users = data['users']
+      return LOOKUP_FAILED unless users.is_a?(Array) && users.all? { |row| row.is_a?(Hash) }
+
+      users.each_with_object({}) { |row, by_id| by_id[row['id'].to_s.downcase] = row }
+    end
+
+    def self.profile_from_row(row)
+      new(nil).profile_from_row(row)
     end
 
     def self.profile?(society)
@@ -157,7 +287,7 @@ module DiscourseSiwe
     # has no Society profile, or LOOKUP_FAILED when it could not be determined.
     def resolve
       return nil unless SiteSetting.siwe_society_enabled
-      return nil unless @wallet_address.match?(/\A0x[0-9a-fA-F]{40}\z/)
+      return nil unless @wallet_address.match?(ADDRESS_RE)
 
       if SiteSetting.siwe_identity_resolution_mode == 'subgraph' &&
          !SiteSetting.siwe_society_subgraph_url.to_s.strip.empty?
@@ -171,10 +301,9 @@ module DiscourseSiwe
       end
     end
 
-    private
-
-    # Hash (profile), nil (no such user / no profile), or LOOKUP_FAILED.
-    def via_subgraph
+    # Sends one persisted operation; returns the "data" hash or LOOKUP_FAILED.
+    # Public for the batch path (resolve_many).
+    def post_subgraph(operation, query, variables)
       uri = URI(SiteSetting.siwe_society_subgraph_url)
       http = Net::HTTP.new(uri.host, uri.port)
       http.use_ssl = uri.scheme == 'https'
@@ -186,28 +315,32 @@ module DiscourseSiwe
       headers['Authorization'] = "Bearer #{token}" unless token.empty?
 
       req = Net::HTTP::Post.new(uri.path.empty? ? '/' : uri.path, headers)
-      req.body = {
-        query: USER_QUERY,
-        operationName: USER_OPERATION,
-        variables: { id: @wallet_address },
-      }.to_json
+      req.body = { query: query, operationName: operation, variables: variables }.to_json
 
       response = http.request(req)
       unless response.code.to_i == 200
-        log_warn("[discourse-siwe-auth] Society subgraph HTTP #{response.code}")
+        log_warn("[discourse-siwe-auth] Society subgraph HTTP #{response.code} (#{operation})")
         return LOOKUP_FAILED
       end
 
       body = JSON.parse(response.body)
-      if body['errors'].is_a?(Array) && !body['errors'].empty?
-        log_warn("[discourse-siwe-auth] Society subgraph error: #{body['errors'].first.inspect}")
+      unless body.is_a?(Hash)
+        log_warn("[discourse-siwe-auth] Society subgraph returned a non-object body (#{operation})")
         return LOOKUP_FAILED
       end
-      return LOOKUP_FAILED unless body.is_a?(Hash) && body.key?('data')
+      if body['errors'].is_a?(Array) && !body['errors'].empty?
+        log_warn("[discourse-siwe-auth] Society subgraph error (#{operation}): #{body['errors'].first.inspect}")
+        return LOOKUP_FAILED
+      end
+      return LOOKUP_FAILED unless body['data'].is_a?(Hash)
 
-      data = body.dig('data', 'user')
-      return nil unless data
+      body['data']
+    rescue StandardError => e
+      log_warn("[discourse-siwe-auth] Society subgraph error (#{operation}): #{e.message}")
+      LOOKUP_FAILED
+    end
 
+    def profile_from_row(data)
       profile = data['profile'] || {}
       metadata = data['metadata'] || {}
       {
@@ -219,9 +352,19 @@ module DiscourseSiwe
         ),
         uri:    nil,
       }
-    rescue StandardError => e
-      log_warn("[discourse-siwe-auth] Society subgraph error: #{e.message}")
-      LOOKUP_FAILED
+    end
+
+    private
+
+    # Hash (profile), nil (no such user / no profile), or LOOKUP_FAILED.
+    def via_subgraph
+      data = post_subgraph(USER_OPERATION, USER_QUERY, { id: @wallet_address })
+      return LOOKUP_FAILED if data == LOOKUP_FAILED
+
+      row = data['user']
+      return nil unless row
+
+      profile_from_row(row)
     end
 
     def subgraph_token
