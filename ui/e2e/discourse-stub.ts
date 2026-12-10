@@ -9,6 +9,7 @@ import {
   decodeFunctionData,
   getAddress,
   isAddressEqual,
+  recoverMessageAddress,
   recoverTypedDataAddress,
   sliceHex,
 } from 'viem'
@@ -54,6 +55,13 @@ export type DiscourseStub = {
   bundlePath: string
   /** Paths with query string of every request for the bundle. */
   bundleRequests: string[]
+  /**
+   * Deployed contract wallets (Safe stand-ins), by address, with the key
+   * that signs for them. The plugin checks their signature with ERC-1271
+   * (isValidSignature through eth_call); the stub checks the owner's
+   * personal_sign signature instead.
+   */
+  contractWallets: Map<string, Address>
   close: () => Promise<void>
 }
 
@@ -141,6 +149,7 @@ async function verify(
   signature: Hex,
   host: string,
   nonce: string | undefined,
+  contractWallets: Map<string, Address>,
 ) {
   const domain = message.split(' wants you to sign in')[0]
   if (domain !== host) return { failure: 'Invalid domain' }
@@ -148,6 +157,14 @@ async function verify(
     return { failure: 'Invalid nonce' }
   const address = message.split('\n')[1] as Address
   const chainId = Number(field(message, 'Chain ID'))
+
+  const walletOwner = contractWallets.get(address.toLowerCase())
+  if (walletOwner) {
+    const signer = await recoverMessageAddress({ message, signature })
+    return isAddressEqual(signer, walletOwner)
+      ? { failure: null }
+      : { failure: 'invalid_signature (contract wallet rejected it)' }
+  }
 
   if (!signature.toLowerCase().endsWith(EIP6492_MAGIC.slice(2))) {
     return {
@@ -212,6 +229,7 @@ export async function startDiscourseStub(
   const bundle = readFileSync(bundlePath)
   const callbacks: Callback[] = []
   const bundleRequests: string[] = []
+  const contractWallets = new Map<string, Address>()
   // One "session": the tests run one page at a time against a stub.
   let sessionNonce: string | undefined
 
@@ -257,7 +275,7 @@ export async function startDiscourseStub(
         const signature = (form.get('eth_signature') ?? '0x') as Hex
         const nonce = sessionNonce
         sessionNonce = undefined
-        const result = await verify(message, signature, host, nonce).catch(
+        const result = await verify(message, signature, host, nonce, contractWallets).catch(
           (e: Error) => ({
             failure: `invalid_signature (${e.message.split('\n')[0]})`,
             owner: undefined,
@@ -288,6 +306,7 @@ export async function startDiscourseStub(
     callbacks,
     bundlePath,
     bundleRequests,
+    contractWallets,
     close: () => new Promise((resolve) => server.close(() => resolve())),
   }
 }
