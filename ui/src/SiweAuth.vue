@@ -1,6 +1,13 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { useConnection, useDisconnect, useSignTypedData } from '@wagmi/vue'
+import {
+  useConnection,
+  useDisconnect,
+  useSignMessage,
+  useSignTypedData,
+} from '@wagmi/vue'
+import type { Address, EIP1193Provider, Hex } from 'viem'
+import { signsInAsItself } from './identity'
 import {
   lightAccountAddress,
   lightAccountSignRequest,
@@ -20,6 +27,7 @@ const errorMessage = ref('')
 
 const { address, chainId, isConnected, connector } = useConnection()
 const { mutateAsync: signTypedDataAsync } = useSignTypedData()
+const { mutateAsync: signMessageAsync } = useSignMessage()
 const { mutate: disconnectAccount } = useDisconnect()
 
 const disconnect = () => {
@@ -66,6 +74,26 @@ function submitForm(message: string, signature: string) {
   form?.submit()
 }
 
+/**
+ * The connected address's code, read through the wallet itself (the page's
+ * own RPC may be unreachable). Undefined when the wallet cannot say, which
+ * signs in as the Light Account, as the app does.
+ */
+async function connectedCode(account: Address): Promise<Hex | undefined> {
+  try {
+    const provider = (await connector.value?.getProvider()) as
+      | EIP1193Provider
+      | undefined
+    if (!provider) return undefined
+    return (await provider.request({
+      method: 'eth_getCode',
+      params: [account, 'latest'],
+    })) as Hex
+  } catch {
+    return undefined
+  }
+}
+
 async function signIn() {
   if (!address.value || !chainId.value) return
 
@@ -74,6 +102,14 @@ async function signIn() {
 
   try {
     const owner = address.value
+    if (signsInAsItself(await connectedCode(owner))) {
+      // A Safe or other deployed contract wallet: sign in as itself.
+      const message = await fetchSiweMessage(owner, chainId.value)
+      const signature = await signMessageAsync({ message })
+      status.value = 'submitting'
+      submitForm(message, signature)
+      return
+    }
     const societyAccount = lightAccountAddress(owner)
     const message = await fetchSiweMessage(societyAccount, chainId.value)
     const request = lightAccountSignRequest(owner, message)

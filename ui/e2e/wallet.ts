@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import type { Hex } from 'viem'
+import type { Address, Hex } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 
 /**
@@ -36,12 +36,24 @@ type BridgeResponse = {
 }
 
 /** Installs the wallet into every page of `page`'s context before any app script runs. */
+export type WalletOptions = {
+  /**
+   * The wallet is this contract (a stand-in for a Safe): it exposes this
+   * address, and the key signs for it, as a 1-of-1 owner would.
+   */
+  contract?: Address
+  /** What eth_getCode answers for the exposed address. Default "0x". */
+  code?: Hex
+}
+
 export async function installWallet(
   page: Page,
   info: WalletInfo,
   privateKey: Hex = generatePrivateKey(),
+  options: WalletOptions = {},
 ) {
   const account = privateKeyToAccount(privateKey)
+  const exposed = options.contract ?? account.address
   const chainId = 1
   const calls: WalletCall[] = []
   let authorized = false
@@ -57,9 +69,16 @@ export async function installWallet(
         // so wagmi's reconnect on page load does not connect by itself.
         case 'eth_requestAccounts':
           authorized = true
-          return { result: [account.address] }
+          return { result: [exposed] }
         case 'eth_accounts':
-          return { result: authorized ? [account.address] : [] }
+          return { result: authorized ? [exposed] : [] }
+        case 'eth_getCode':
+          return {
+            result:
+              String(p[0]).toLowerCase() === exposed.toLowerCase()
+                ? (options.code ?? '0x')
+                : '0x',
+          }
         case 'eth_chainId':
           return { result: `0x${chainId.toString(16)}` }
         case 'net_version':
@@ -95,7 +114,7 @@ export async function installWallet(
   )
 
   await page.addInitScript(injectedProvider, info)
-  return { address: account.address, calls }
+  return { address: exposed, owner: account.address, calls }
 }
 
 /**

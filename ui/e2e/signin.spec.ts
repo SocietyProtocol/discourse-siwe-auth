@@ -9,6 +9,7 @@ import {
   lightAccountSignRequest,
   wrapLightAccountSignature,
 } from '../src/lightAccount'
+import { signsInAsItself } from '../src/identity'
 import {
   SIWE_BUNDLE_URL,
   SIWE_BUNDLE_VERSION,
@@ -177,6 +178,61 @@ for (const [label, info] of [
     })
   }
 }
+
+// The SP DAO and Security Council badges are held by Safes. A Safe cannot
+// make the EOA owner signature a Light Account needs, so a deployed
+// contract wallet signs in as itself, as it did before smart accounts (the
+// plugin checks it with ERC-1271).
+test('a Safe signs in as itself, not as a Light Account', async ({
+  page,
+  stub,
+}) => {
+  const ownerKey = generatePrivateKey()
+  const safe = '0x5afe5afe5afe5afe5afe5afe5afe5afe5afe5afe' as const
+  stub.contractWallets.set(safe, privateKeyToAccount(ownerKey).address)
+  const wallet = await installWallet(page, GENERIC, ownerKey, {
+    contract: safe,
+    code: '0x608060405273ffffffffffffffffffffffffffffffffffffffff600054167fa619486e',
+  })
+  const mount = await openAuth(page, stub)
+
+  await walletButton(mount, GENERIC.name).click()
+
+  await expect(page.locator('#callback-result')).toHaveText('signed in')
+  const methods = wallet.calls.map((c) => c.method)
+  expect(methods).toContain('personal_sign')
+  expect(methods).not.toContain('eth_signTypedData_v4')
+  expect(stub.callbacks).toHaveLength(1)
+  expect(stub.callbacks[0].message.split('\n')[1].toLowerCase()).toBe(safe)
+  expect(stub.callbacks[0].owner).toBeUndefined()
+})
+
+test('an EOA with an EIP-7702 delegation still signs in as its Light Account', async ({
+  page,
+  stub,
+}) => {
+  const wallet = await installWallet(page, GENERIC, generatePrivateKey(), {
+    code: '0xef010063c0c19a282a1b52b07dd5a65b58948a07dae32b',
+  })
+  const mount = await openAuth(page, stub)
+
+  await walletButton(mount, GENERIC.name).click()
+
+  await expect(page.locator('#callback-result')).toHaveText('signed in')
+  expect(wallet.calls.map((c) => c.method)).toContain('eth_signTypedData_v4')
+  expect(stub.callbacks[0].message.split('\n')[1]).toBe(
+    lightAccountAddress(wallet.address),
+  )
+  expect(stub.callbacks[0].owner).toBe(wallet.address)
+})
+
+test('only deployed, non-delegated code signs in as itself', () => {
+  expect(signsInAsItself(undefined)).toBe(false)
+  expect(signsInAsItself(null)).toBe(false)
+  expect(signsInAsItself('0x')).toBe(false)
+  expect(signsInAsItself('0xEF0100aabbccddeeff00112233445566778899aabbcc')).toBe(false)
+  expect(signsInAsItself('0x6080604052')).toBe(true)
+})
 
 // On the forum a second instance of the controller mounted the bundle again
 // on the same #siwe-mount, which threw. Also shows the mounts probe counts.
