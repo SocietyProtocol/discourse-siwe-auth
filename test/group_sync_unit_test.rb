@@ -178,73 +178,22 @@ class BadgeOwnershipTest < Minitest::Test
 end
 
 class MemberAddressesTest < Minitest::Test
-  EOA = '0x' + '11' * 20
-  SMART = '0x' + '22' * 20
-  MAP = { EOA => SMART }.freeze
+  WALLET = '0x' + '11' * 20
 
-  def addresses(fields, map = {})
-    DiscourseSiwe::MemberAddresses.addresses_for(fields, address_map: map)
+  def addresses(fields)
+    DiscourseSiwe::MemberAddresses.addresses_for(fields)
   end
 
-  def test_plain_eoa
-    assert_equal [EOA], addresses('wallet_address' => EOA.upcase.sub('0X', '0x'))
-  end
-
-  def test_smart_account_with_proven_owner
-    assert_equal [EOA, SMART], addresses('wallet_address' => SMART, 'siwe_owner_address' => EOA)
-  end
-
-  def test_unmigrated_eoa_also_covers_its_light_account_from_the_map
-    assert_equal [EOA, SMART], addresses({ 'wallet_address' => EOA }, MAP)
-  end
-
-  def test_smart_account_without_a_stored_owner_finds_it_in_the_map
-    assert_equal [EOA, SMART], addresses({ 'wallet_address' => SMART }, MAP)
+  def test_plain_wallet_is_lowercased
+    assert_equal [WALLET], addresses('wallet_address' => WALLET.upcase.sub('0X', '0x'))
+    assert_equal [WALLET], addresses('wallet_address' => "  #{WALLET}  ")
   end
 
   def test_invalid_and_missing_values_are_dropped
-    assert_equal [], addresses('wallet_address' => 'nope', 'siwe_owner_address' => '')
+    assert_equal [], addresses('wallet_address' => 'nope')
+    assert_equal [], addresses('wallet_address' => '')
     assert_equal [], addresses({})
-  end
-
-  def test_a_plain_wallet_with_no_owner_and_no_map_is_just_itself
-    assert_equal [EOA], addresses({ 'wallet_address' => EOA })
-    assert_equal [EOA], addresses({ 'wallet_address' => EOA }, nil)
-  end
-
-  def test_an_owner_without_a_wallet_is_still_covered
-    assert_equal [EOA], addresses('siwe_owner_address' => EOA)
-  end
-
-  def test_load_address_map_flat_and_chain_keyed
-    flat = Tempfile.new('map')
-    flat.write({ EOA => SMART }.to_json)
-    flat.flush
-    assert_equal MAP, DiscourseSiwe::MemberAddresses.load_address_map(flat.path)
-
-    keyed = Tempfile.new('map')
-    other = { '0x' + '33' * 20 => '0x' + '44' * 20 }
-    keyed.write({ '1' => { EOA => SMART }, '11155111' => other }.to_json)
-    keyed.flush
-    assert_equal MAP, DiscourseSiwe::MemberAddresses.load_address_map(keyed.path, chain_id: 1)
-    assert_equal other, DiscourseSiwe::MemberAddresses.load_address_map(keyed.path, chain_id: 11_155_111)
-    assert_equal MAP.merge(other), DiscourseSiwe::MemberAddresses.load_address_map(keyed.path)
-  end
-
-  # The group sync must work with no address map at all.
-  def test_nil_blank_missing_or_broken_map_gives_an_empty_map
-    assert_equal({}, DiscourseSiwe::MemberAddresses.load_address_map(nil))
-    assert_equal({}, DiscourseSiwe::MemberAddresses.load_address_map(''))
-    assert_equal({}, DiscourseSiwe::MemberAddresses.load_address_map(Dir.tmpdir))
-    array = Tempfile.new('map')
-    array.write('["0x1"]')
-    array.flush
-    assert_equal({}, DiscourseSiwe::MemberAddresses.load_address_map(array.path))
-    assert_equal({}, DiscourseSiwe::MemberAddresses.load_address_map('/no/such/file.json'))
-    bad = Tempfile.new('map')
-    bad.write('{not json')
-    bad.flush
-    assert_equal({}, DiscourseSiwe::MemberAddresses.load_address_map(bad.path))
+    assert_equal [], addresses(nil)
   end
 end
 

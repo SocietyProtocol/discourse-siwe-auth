@@ -24,7 +24,7 @@ module DiscourseSiwe
       http
     end
 
-    # Raised by the strict helpers below. Unlike eth_call/get_code, which turn
+    # Raised by the strict helpers below. Unlike eth_call, which turns
     # every failure into nil, these never let an RPC failure look like an
     # answer. Messages never contain the URL (it carries the API key).
     Error = Class.new(StandardError)
@@ -133,34 +133,6 @@ module DiscourseSiwe
       response = http.request(req)
       result = JSON.parse(response.body)
       return nil if result['error'] || result['result'].nil? || result['result'] == '0x'
-
-      remove_hex_prefix(result['result'])
-    rescue StandardError
-      nil
-    end
-
-    # eth_getCode at `latest`. Returns code hex without 0x ('' for an EOA),
-    # or nil when the RPC is unreachable. `url` overrides the site setting
-    # (used by script/rewrite_smart_account_users.rb).
-    def get_code(address, url: rpc_url)
-      return nil unless url
-
-      uri = URI(url)
-      http = Net::HTTP.new(uri.host, uri.port)
-      http.use_ssl = uri.scheme == 'https'
-      http.open_timeout = 10
-      http.read_timeout = 10
-
-      req = Net::HTTP::Post.new(uri.path.empty? ? '/' : uri.path, 'Content-Type' => 'application/json')
-      req.body = {
-        jsonrpc: '2.0',
-        method: 'eth_getCode',
-        params: [address, 'latest'],
-        id: 1
-      }.to_json
-
-      result = JSON.parse(http.request(req).body)
-      return nil if result['error'] || !result['result'].is_a?(String)
 
       remove_hex_prefix(result['result'])
     rescue StandardError

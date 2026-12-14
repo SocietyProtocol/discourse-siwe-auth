@@ -64,10 +64,11 @@ module DiscourseSiwe
       )
     end
 
-    # Users that share any address are one person (the Light Account rewrite
-    # can leave duplicate rows). The lowest user id, the oldest account, keeps
-    # the badges; the others get none. Stable across the E/S login flip
-    # because it does not depend on which address is the user's wallet today.
+    # Users that share any address are one person (a second account for the
+    # same wallet or owner address). The lowest user id, the oldest account,
+    # keeps the badges; the others get none. Stable when a member's wallet
+    # address changes because it does not depend on which address is the
+    # user's wallet today. With one address per member this changes nothing.
     #
     # Each winner carries the UNION of the addresses of its whole group, so
     # the person is judged by everything they hold, not by the winner's own

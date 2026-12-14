@@ -5,11 +5,6 @@ import { startDiscourseStub, type DiscourseStub } from './discourse-stub'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { installWallet, GENERIC, METAMASK, type WalletInfo } from './wallet'
 import {
-  lightAccountAddress,
-  lightAccountSignRequest,
-  wrapLightAccountSignature,
-} from '../src/lightAccount'
-import {
   SIWE_BUNDLE_URL,
   SIWE_BUNDLE_VERSION,
 } from '../../assets/javascripts/discourse/lib/siwe-bundle-version.js'
@@ -162,11 +157,11 @@ for (const [label, info] of [
       expect(unresolved(errors)).toEqual([])
       await expect(page.locator('#callback-result')).toHaveText('signed in')
       expect(wallet.calls.map((c) => c.method)).toEqual(
-        expect.arrayContaining(['eth_requestAccounts', 'eth_signTypedData_v4']),
+        expect.arrayContaining(['eth_requestAccounts', 'personal_sign']),
       )
       expect(stub.callbacks).toHaveLength(1)
       expect(stub.callbacks[0].failure).toBeNull()
-      expect(stub.callbacks[0].owner).toBe(wallet.address)
+      expect(stub.callbacks[0].signer).toBe(wallet.address)
       // Anything outside was refused; record it so a new dependency shows up.
       test
         .info()
@@ -251,23 +246,18 @@ test('the controller loads the bundle by its content hash', async () => {
 test('the stand-in rejects a signature from a key that does not own the account', async ({
   stub,
 }) => {
-  const owner = privateKeyToAccount(generatePrivateKey())
+  const account = privateKeyToAccount(generatePrivateKey())
   const other = privateKeyToAccount(generatePrivateKey())
-  const account = lightAccountAddress(owner.address)
   const res = await fetch(
-    `${stub.origin}/discourse-siwe/message?eth_account=${account}&chain_id=1`,
+    `${stub.origin}/discourse-siwe/message?eth_account=${account.address}&chain_id=1`,
   )
   const { message } = (await res.json()) as { message: string }
-  const req = lightAccountSignRequest(owner.address, message)
-  const forged = await other.signTypedData({
-    ...req,
-    domain: { ...req.domain, chainId: 1 },
-  })
+  const forged = await other.signMessage({ message })
   await fetch(`${stub.origin}/auth/siwe/callback`, {
     method: 'POST',
     body: new URLSearchParams({
       eth_message: message,
-      eth_signature: wrapLightAccountSignature(owner.address, forged),
+      eth_signature: forged,
     }),
   })
   expect(stub.callbacks).toHaveLength(1)
