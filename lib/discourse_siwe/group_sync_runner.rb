@@ -63,21 +63,17 @@ module DiscourseSiwe
 
       ids = scope.pluck(:id)
       fields = Hash.new { |h, k| h[k] = {} }
-      UserCustomField.where(user_id: ids, name: %w[wallet_address siwe_owner_address]).each do |f|
+      UserCustomField.where(user_id: ids, name: 'wallet_address').each do |f|
         fields[f.user_id][f.name] = f.value
       end
 
       exempt = SiteSetting.siwe_group_sync_exempt_usernames.to_s.split('|').map { |n| n.strip.downcase }.reject(&:empty?)
-      address_map = MemberAddresses.load_address_map(
-        File.expand_path('../../script/forum-address-map.json', __dir__),
-        chain_id: SiteSetting.siwe_society_badges_chain_id.to_i.positive? ? SiteSetting.siwe_society_badges_chain_id : nil,
-      )
 
       scope.select(:id, :username, :admin, :moderator).map do |user|
         {
           id: user.id,
           username: user.username,
-          addresses: MemberAddresses.addresses_for(fields[user.id], address_map: address_map),
+          addresses: MemberAddresses.addresses_for(fields[user.id]),
           protected: user.admin || user.moderator || exempt.include?(user.username.downcase),
         }
       end

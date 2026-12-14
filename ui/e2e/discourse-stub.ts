@@ -5,17 +5,9 @@ import type { AddressInfo } from 'node:net'
 import {
   type Address,
   type Hex,
-  decodeAbiParameters,
-  decodeFunctionData,
-  getAddress,
   isAddressEqual,
-  recoverTypedDataAddress,
-  sliceHex,
+  recoverMessageAddress,
 } from 'viem'
-import {
-  lightAccountAddress,
-  lightAccountSignRequest,
-} from '../src/lightAccount'
 // The module controllers/siwe-auth.js loads the bundle URL from.
 import { SIWE_BUNDLE_URL } from '../../assets/javascripts/discourse/lib/siwe-bundle-version.js'
 import { BUNDLE_URL_PATH } from '../scripts/bundle-version.mjs'
@@ -33,9 +25,9 @@ import { BUNDLE_URL_PATH } from '../scripts/bundle-version.mjs'
  *   GET  /discourse-siwe/message   AuthController#message (same checks, same
  *                                   EIP-4361 text, nonce kept per server)
  *   POST /auth/siwe/callback       the OmniAuth callback: checks domain and
- *                                   nonce like strategies/siwe.rb, and checks
- *                                   the EIP-6492 Light Account signature
- *                                   offline (the plugin does it with eth_call)
+ *                                   nonce like strategies/siwe.rb, and verifies
+ *                                   the EIP-191 personal_sign signature against
+ *                                   the message address
  *
  * Listens on 127.0.0.1 on a port the OS picks.
  */
@@ -44,7 +36,7 @@ export type Callback = {
   signature: Hex
   /** Why the plugin would reject it, or null when it would accept it. */
   failure: string | null
-  owner?: Address
+  signer?: Address
 }
 
 export type DiscourseStub = {
@@ -56,9 +48,6 @@ export type DiscourseStub = {
   bundleRequests: string[]
   close: () => Promise<void>
 }
-
-const EIP6492_MAGIC =
-  '0x6492649264926492649264926492649264926492649264926492649264926492'
 
 export const STATEMENT = 'Sign in with Ethereum'
 /** Not a real WalletConnect project id: the tests never reach the relay. */
@@ -135,7 +124,7 @@ function siweMessage(
 const field = (message: string, name: string) =>
   message.match(new RegExp(`^${name}: (.*)$`, 'm'))?.[1]
 
-/** The plugin's checks, with the EIP-6492 eth_call replaced by offline decoding. */
+/** The plugin's checks: domain, nonce, and EIP-191 personal_sign recovery. */
 async function verify(
   message: string,
   signature: Hex,
@@ -147,55 +136,11 @@ async function verify(
   if (!nonce || field(message, 'Nonce') !== nonce)
     return { failure: 'Invalid nonce' }
   const address = message.split('\n')[1] as Address
-  const chainId = Number(field(message, 'Chain ID'))
 
-  if (!signature.toLowerCase().endsWith(EIP6492_MAGIC.slice(2))) {
-    return {
-      failure: 'invalid_signature (not an EIP-6492 Light Account signature)',
-    }
-  }
-  const [factory, factoryData, inner] = decodeAbiParameters(
-    [{ type: 'address' }, { type: 'bytes' }, { type: 'bytes' }],
-    sliceHex(signature, 0, (signature.length - 2) / 2 - 32),
-  )
-  const { args } = decodeFunctionData({
-    abi: [
-      {
-        type: 'function',
-        name: 'createAccount',
-        stateMutability: 'nonpayable',
-        inputs: [
-          { name: 'owner', type: 'address' },
-          { name: 'salt', type: 'uint256' },
-        ],
-        outputs: [{ name: 'account', type: 'address' }],
-      },
-    ],
-    data: factoryData,
-  })
-  const owner = getAddress(args[0])
-  if (!isAddressEqual(lightAccountAddress(owner), address)) {
-    return {
-      failure: "invalid_signature (account is not the owner's Light Account)",
-    }
-  }
-  if (!isAddressEqual(factory, '0x0000000000400CdFef5E2714E63d8040b700BC24')) {
-    return { failure: 'invalid_signature (unknown factory)' }
-  }
-  if (sliceHex(inner, 0, 1) !== '0x00') {
-    return { failure: 'invalid_signature (not an EOA owner signature)' }
-  }
-  const req = lightAccountSignRequest(owner, message)
-  const signer = await recoverTypedDataAddress({
-    domain: { ...req.domain, chainId },
-    types: req.types,
-    primaryType: req.primaryType,
-    message: req.message,
-    signature: sliceHex(inner, 1),
-  })
-  if (!isAddressEqual(signer, owner))
-    return { failure: 'invalid_signature (wrong signer)', owner }
-  return { failure: null, owner }
+  const signer = await recoverMessageAddress({ message, signature })
+  if (!isAddressEqual(signer, address))
+    return { failure: 'invalid_signature (wrong signer)', signer }
+  return { failure: null, signer }
 }
 
 const readBody = (req: IncomingMessage) =>
@@ -260,7 +205,7 @@ export async function startDiscourseStub(
         const result = await verify(message, signature, host, nonce).catch(
           (e: Error) => ({
             failure: `invalid_signature (${e.message.split('\n')[0]})`,
-            owner: undefined,
+            signer: undefined,
           }),
         )
         callbacks.push({ message, signature, ...result })

@@ -161,7 +161,7 @@ module DiscourseSiwe
         users = group.users.where(admin: false, moderator: false).where.not(id: group.group_users.where(owner: true).select(:user_id))
         usernames = users.pluck(:id, :username)
         ids = usernames.map(&:first)
-        with_wallet = UserCustomField.where(user_id: ids, name: %w[wallet_address siwe_owner_address]).where.not(value: [nil, '']).pluck(:user_id).uniq
+        with_wallet = UserCustomField.where(user_id: ids, name: 'wallet_address').where.not(value: [nil, '']).pluck(:user_id).uniq
         names = usernames.to_h
         walletless[name] = (ids - with_wallet).map { |id| names[id] }
         manual[name] = usernames.map(&:last) if unmapped.include?(name)

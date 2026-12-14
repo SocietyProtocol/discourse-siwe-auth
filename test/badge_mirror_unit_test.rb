@@ -575,7 +575,7 @@ module MirrorHelpers
   C = '0x' + 'c3' * 20
   D = '0x' + 'd4' * 20
   E = '0x' + 'e5' * 20 # an EOA
-  S = '0x' + '51' * 20 # the Light Account it owns
+  S = '0x' + '51' * 20 # a second address of the same person (stored owner address)
 
   def row(id, extra = {})
     { 'id' => id.to_s, 'name' => "Badge #{id}", 'isOfficial' => true, 'isCommunity' => false, 'uri' => "ipfs://x/#{id}",
@@ -1085,9 +1085,9 @@ class MirrorHoldersTest < Minitest::Test
     assert_equal({ 5 => 3, 8 => 3 }, result[:skipped])
   end
 
-  # E is an EOA, S the Light Account that E owns. After the rewrite the old row
-  # (4) has E, the new row (9) has S and owner E, so they are one person.
-  def test_a_badge_held_only_on_the_duplicates_light_account_address_counts_for_the_person
+  # E is an address, S a second address of the same person. The old row (4) has
+  # E, the newer row (9) has S and owner E, so they are one person.
+  def test_a_badge_held_only_on_the_duplicates_second_address_counts_for_the_person
     users = [user(9, S, E), user(4, E)] # 4 wins; its own address list says only E
     run_mirror(users, S => { 13 => 1 }, E => { 13 => 0 })
     assert_equal [4], usernames_of(@world, @badge)
@@ -1101,7 +1101,7 @@ class MirrorHoldersTest < Minitest::Test
     assert_equal [[@badge, 9]], @world.revokes_log, 'only the duplicate loses it, and only because the person holds it'
   end
 
-  def test_a_stale_or_missing_address_map_still_finds_the_holding_through_the_shared_address
+  def test_a_missing_address_map_still_finds_the_holding_through_the_shared_address
     # No map pairing S with E: row 9 only knows S and its owner E, row 4 only E.
     users = [user(4, E), user(9, S, E), user(2, D)]
     run_mirror(users, S => { 13 => 2 }, D => { 13 => 1 })
