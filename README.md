@@ -131,7 +131,94 @@ WalletConnect / Reown project ID. Without a project ID, only injected wallets
 | **Siwe society enabled** | Enable Society Protocol identity resolution and the display-identity toggle. |
 | **Siwe society subgraph url** | _Optional._ The Society Protocol subgraph endpoint. Defaults to the live mainnet endpoint; leave blank to force direct RPC resolution. |
 | **Siwe society badges contract** | Society Protocol Badges (ERC-1155) contract address. Defaults to the current mainnet proxy; update only if the contract is redeployed. |
+| **Siwe society subgraph token** | _Secret._ Bearer token for the query gateway (`GRAPH_QUERY_GATEWAY_TOKEN`). The gateway rejects requests without it, so profile names do not resolve while this is empty. Set via the `DISCOURSE_SIWE_SOCIETY_SUBGRAPH_TOKEN` env var or the admin UI. |
 | **Siwe identity resolution mode** | Preferred resolution mode: `subgraph` (default, falls back to RPC) or `rpc` (direct contract calls only). |
+
+### Refreshing Society names
+
+Society profile lookups go through the query gateway with the bearer token
+above. A lookup that cannot be completed (network error, gateway rejection, bad
+response) is "unknown" and never overwrites a stored name or avatar. After
+setting the token, `rake 'siwe:refresh_society'` shows which members' names
+would change (dry run) and `rake 'siwe:refresh_society[false]'` applies it,
+moving members who were defaulted to their wallet address onto their Society
+name.
+
+Lookups use the gateway's registered `Users` operation: single lookups filter
+with `where: {id: ...}` and bulk rake tasks (`siwe:migrate_identities`,
+`siwe:refresh_society`) batch up to 64 addresses per request with
+`where: {id_in: [...]}`. If a batch request fails (for example on a gateway
+whose `Users` policy does not allow `id_in` yet), those members fall back to
+single-address `Users` (`where: {id}`) and then RPC. If a subgraph `User` row
+has no profile yet (for example before a profile mint is indexed), RPC is tried
+so a profile-less identity is not cached. The `Users` document in
+`lib/discourse_siwe/identity_resolver.rb` is a copy of the gateway registry,
+and a unit test compares it (and the `Users` policy's `id`, `id_in`, and array
+limit) when the subgraph repo sits next to this one.
+
+## Groups follow badges
+
+Forum groups can follow on-chain Society badges. `siwe_group_badge_mapping`
+lists `badge_id:group` pairs separated by `|` (for example
+`13:governors|14:vip|15:vip|16:vip`); a member holding any badge of a group
+belongs to it. Membership is read from the badges contract with
+`balanceOfBatch` (`siwe_society_badges_rpc_url`, `siwe_society_badges_contract`,
+`siwe_society_badges_chain_id`) over the member's `wallet_address`. Everything
+ships **off** (`siwe_group_sync_mode` = `off`).
+
+* **Modes:** `off`, `log` (report what would change, change nothing) and
+  `enforce`.
+* **Never touched:** automatic groups (`admins`, `moderators`, `staff`,
+  `trust_level_*`) are refused as targets. Staff, group owners and
+  `siwe_group_sync_exempt_usernames` are never removed.
+* **Removals are slow on purpose:** a member must be seen without the badge
+  `siwe_group_sync_removal_confirmations` runs in a row, and more than
+  `max(siwe_group_sync_removal_floor, siwe_group_sync_removal_percent of the
+  group)` removals in one run removes nobody from that group. A member whose
+  balance could not be read is never removed, and a wrong chain, wrong
+  contract or RPC error stops the run before anything changes.
+* **Triggers:** a scheduled job (`Jobs::SiweGroupSync`, every 30 minutes) does
+  the full reconcile and is the only place removals happen; a per-login job
+  (`Jobs::SyncSiweUserGroups`) is add-only.
+
+```bash
+rake 'siwe:groups:bootstrap'            # dry run; [false] creates the closed groups
+rake 'siwe:groups:sync[log]'            # report only (the default)
+rake 'siwe:groups:sync[enforce]'        # apply
+rake 'siwe:groups:report'               # the last full report
+```
+
+## Token-gated categories
+
+Groups that follow badge holders are described in [Groups follow badges](#configuration) (`siwe_group_badge_mapping`). Token-gated **categories** add the missing half: which groups can see which categories. It is configuration, applied by a rake task, never by a background job.
+
+Put the YAML in the `siwe_gating_config` site setting (it lives in the database, so the production layout is not in this public repo), or point `SIWE_GATING_FILE` at a file for one run.
+
+```yaml
+groups:
+  vip-gold:
+    full_name: VIP Gold          # optional
+    visibility: members          # members (default) | staff | owners
+  governors: {}
+categories:
+  gold-lounge:                   # category slug
+    name: Gold Lounge            # used only if the category is created
+    parent: community            # optional parent slug
+    confirm_restrict: true       # needed to restrict a category that is public today
+    access:                      # group: full | reply | read
+      vip-gold: full
+      governors: read            # higher tiers: just list several groups
+```
+
+* `siwe:gating:provision` shows the plan. `siwe:gating:provision[apply]` applies it. It is idempotent: a second run changes nothing.
+* It only touches the groups and categories named in the YAML, and only a category's permissions (never its name, description, topics or order). Staff always keep full access. `everyone` is never listed: a gated category is gated by leaving it out.
+* New groups are closed (no public join, no requests). Automatic groups (`admins`, `moderators`, `staff`, `trust_level_*`) are refused.
+* A group that already exists is matched without regard to case, in the mapping and in the YAML alike: an existing `Governors` is the `governors` of the config. It keeps its name, members and owners; `siwe:groups:bootstrap` leaves its settings alone, while a group listed under `groups:` in the YAML gets the closed settings above from `provision[apply]`.
+* Restricting a category that is public today is **blocked** until `confirm_restrict: true` is set, so it cannot happen by accident.
+* `siwe:gating:status` shows drift between the YAML and the forum and what the badge sync would add or remove.
+* `siwe:gating:audit` is the mandatory check before restricting anything. It lists members of a gated group who hold no badge (they would lose access), members with no wallet (they would keep access forever), and gated groups no badge feeds. It exits non-zero until each item is resolved: remove them, grandfather them with `siwe_group_sync_exempt_usernames`, or give them the badge.
+* If an admin edits a gated category's permissions in the admin UI, `status` reports it as drift and `provision[apply]` puts it back. The YAML wins.
+* Group lists and flair reveal who holds a badge by wallet. Choose each group's `visibility` accordingly.
 
 ## Compatibility notes (Discourse + Ruby 3.4)
 
@@ -237,22 +324,34 @@ suite.
 ### Unit tests (no network needed)
 
 ```bash
-ruby test/ens_unit_test.rb
-ruby test/society_unit_test.rb
+ruby -r./test/support/pure_keccak -rtime test/ens_unit_test.rb
+ruby -r./test/support/pure_keccak -rtime test/society_unit_test.rb
+ruby -r./test/support/pure_keccak -rtime test/society_lookup_unit_test.rb
+ruby -r./test/support/pure_keccak -rtime test/group_sync_unit_test.rb
+ruby -r./test/support/pure_keccak -rtime test/gating_unit_test.rb
+ruby -r./test/support/pure_keccak -rtime test/badge_mirror_unit_test.rb
 ```
+
+`test/support/pure_keccak.rb` and `test/support/lib/digest/keccak.rb` are a
+test-only pure-Ruby Keccak-256 shim. Requiring `pure_keccak` lets these suites
+run on a machine that does not have the `keccak` gem installed (the plugin
+itself still uses the real gem in Discourse); without it a bare Ruby stops
+with `LoadError: cannot load such file -- digest/keccak`. `-rtime` loads
+`Time.iso8601` for older Rubies.
 
 ### Integration tests (require an Ethereum RPC endpoint)
 
 ```bash
-ruby test/ens_integration_test.rb
-ruby test/society_integration_test.rb
+ruby -r./test/support/pure_keccak -rtime test/ens_integration_test.rb
+ruby -r./test/support/pure_keccak -rtime test/society_integration_test.rb
 ```
 
 By default, integration tests use a public RPC. Set `RPC_URL` for a dedicated
 provider:
 
 ```bash
-RPC_URL=https://eth-mainnet.g.alchemy.com/v2/YOUR_KEY ruby test/society_integration_test.rb
+RPC_URL=https://eth-mainnet.g.alchemy.com/v2/YOUR_KEY \
+  ruby -r./test/support/pure_keccak -rtime test/society_integration_test.rb
 ```
 
 To test the positive Society resolution path, set an address that holds a
@@ -261,14 +360,80 @@ profile badge:
 ```bash
 RPC_URL=https://eth-mainnet.g.alchemy.com/v2/YOUR_KEY \
 SOCIETY_ADDRESS=0x... \
-ruby test/society_integration_test.rb
+  ruby -r./test/support/pure_keccak -rtime test/society_integration_test.rb
 ```
 
-### Run all tests
+### Run all unit tests
 
 ```bash
-for f in test/*_test.rb; do ruby "$f"; done
+for f in test/*_unit_test.rb; do ruby -r./test/support/pure_keccak -rtime "$f"; done
 ```
+
+The tests that compare the embedded Badges and Users queries with the query
+gateway's registry skip unless `web3-app-subgraph` is checked out next to this
+repo (`../web3-app-subgraph`). `.github/workflows/plugin-tests.yml` runs all
+unit tests on pushes and pull requests that touch `lib/`, `test/` or
+`plugin.rb`, with the subgraph checked out next to the plugin (its `main` for
+plugin `main`, otherwise its `staging`), and fails if those comparisons skip.
+
+### Rebuild the sign-in UI
+
+The wallet UI in `ui/` is built into `public/javascripts/siwe.iife.js`, which
+is committed (the forum image does not build it):
+
+```bash
+cd ui && npm ci --ignore-scripts && npm run build
+```
+
+The forum serves the bundle with `cache-control: public, max-age=31536000,
+immutable`, and Cloudflare caches it, so a rebuilt bundle at the same URL would
+not reach anyone for a year. The build therefore writes the bundle's content
+hash into `assets/javascripts/discourse/lib/siwe-bundle-version.js`, and
+`controllers/siwe-auth.js` loads
+`/plugins/discourse-siwe-auth/javascripts/siwe.iife.js?v=<hash>` (Discourse
+ignores the query string). Commit that module together with the bundle.
+
+`npm run build` type-checks, builds, then runs `scripts/check-bundle.mjs`,
+which fails when the bundle holds a `Could not resolve "<pkg>"` stub, or when
+the hash in `siwe-bundle-version.js` does not match the committed bundle. Such a
+stub builds fine but throws only when someone clicks that wallet: the wallet
+SDKs are optional peer dependencies of `@wagmi/connectors`, so they must be
+listed in `ui/package.json` for every connector `ui/src/wagmi.ts` creates.
+`ui/` uses npm only (`packageManager` in `ui/package.json`): `ui/package-lock.json`
+is its one lockfile, and `npm ci` installs exactly what it records. Do not add
+a pnpm or yarn lockfile; a second lockfile drifts and builds a different
+bundle. `@wagmi/connectors`, `@wagmi/core`, `@wagmi/vue` and `viem` are pinned
+to exact versions because each connectors release expects one core version;
+upgrade them together, rebuild, and run the browser test. Check an existing
+bundle with `node ui/scripts/check-bundle.mjs`.
+
+### Browser test of the sign-in bundle
+
+`ui/e2e` loads the committed `public/javascripts/siwe.iife.js` in Chromium the
+way the forum does (from the versioned URL in `siwe-bundle-version.js`) (the page from `templates/siwe-auth.gjs`, mounted as
+`controllers/siwe-auth.js` does) against a local stand-in for the
+Discourse routes it calls (`ui/e2e/discourse-stub.ts`: the message endpoint
+and the OmniAuth callback, verifying the EIP-191 `personal_sign` signature).
+A test wallet is injected over EIP-1193 and EIP-6963, once announced as
+MetaMask (`io.metamask`) and once as a generic wallet, and each test clicks it
+through connect, signature and the callback post. The WalletConnect and Safe
+buttons are clicked too, and must reach for the WalletConnect relay instead of
+failing on a missing package. Every request outside `127.0.0.1` is refused,
+so the test needs no network and no secrets. Each test also fails when a page
+mounts the wallet UI more than once or throws an uncaught error, and
+`ui/e2e/plugin-layout.spec.ts` fails when a controller or route lives in an
+`index.js` module (`controllers/siwe-auth/index.js` was built by Ember for
+both `siwe-auth` and `siwe-auth.index`, and the page mounted twice).
+
+```bash
+cd ui && npm ci --ignore-scripts && npx playwright install chromium
+npm run test:e2e                                  # the committed bundle
+SIWE_BUNDLE=/path/to/siwe.iife.js npm run test:e2e   # any other bundle
+```
+
+`.github/workflows/sign-in-ui.yml` runs it on pushes and pull requests that
+touch `ui/`, the bundle or `assets/javascripts/discourse/`, then rebuilds and fails if the
+committed bundle or version module differs from what `ui/` builds.
 
 ## How it works
 
@@ -299,8 +464,10 @@ Discourse username itself is never rewritten after account creation.
 For returning users, the login path does not block on network calls. It only
 cheaply refreshes ENS from the already-resolved `auth_token.info` and queues a
 throttled `RefreshSiweIdentity` background job to update Society data at most
-once every 24 hours. This keeps logins fast even if Society Protocol's
-subgraph or RPC is slow or unavailable.
+once every 24 hours. A lookup that fails records `society_attempted_at` and is
+not tried again for an hour, so an outage does not turn every sign-in into
+another lookup. This keeps logins fast even if Society Protocol's subgraph or
+RPC is slow or unavailable.
 
 ### Display-identity toggle
 
@@ -331,6 +498,173 @@ bundle exec rake siwe:migrate_identities[true]
 The task resolves ENS and Society identities, sets the default preference, and
 stores the result in user custom fields. Existing display names are left
 untouched unless the user toggles their preferred identity.
+
+## On-chain badges
+
+The plugin mirrors Society Protocol badges into native Discourse badges, so
+`/badges`, badge pages, user cards, featured badges and notifications keep
+working unchanged. Two things are mirrored:
+
+1. **The catalog.** Every official on-chain badge (and the community badges you
+   allow) becomes a `Badge` row in a "Society Protocol" badge grouping. Name,
+   description and image come from the badge metadata. Badges that disappear
+   from the chain are archived (`enabled = false`), never deleted.
+2. **The holders.** A member gets the native badge when the wallets linked to
+   their account hold it on chain, and loses it when they no longer do.
+
+Everything ships **off** (`siwe_badges_sync_mode` = `off`).
+
+### How it decides
+
+* **Catalog source:** the query gateway's registered `Badges` operation with
+  `where: {isProfile: false}`, sent with the bearer token in
+  `siwe_society_subgraph_token` to `siwe_society_subgraph_url`. The document
+  in `lib/discourse_siwe/badge_catalog.rb` is a copy of the gateway registry
+  entry and must change together with it (a unit test compares them when the
+  subgraph repo sits next to this one). The subgraph always returns
+  `imageUrl` and `description` as null at the top level; the real values are
+  in `metadata`. A null `metadata` means "unknown, keep what we have", never
+  "clear".
+* **Holdings source:** the badges contract, via `balanceOfBatch`
+  (`siwe_society_badges_rpc_url`, `siwe_society_badges_contract`,
+  `siwe_society_badges_chain_id`), over the member's `wallet_address`, and only
+  for mirrored badge ids. The subgraph's holder set is never
+  used to decide who holds a badge. A balance that could not be read is
+  "unknown" and never revokes.
+* **Scope:** official badges, plus the community badge token ids in
+  `siwe_badges_community_allowlist`. Community names, descriptions and images
+  are chosen by their creators: the input is cut to 4096 characters first,
+  HTML entities are decoded to a fixed point (so a double-encoded tag cannot
+  survive), and the text is reduced to plain text: no HTML, markdown, links or
+  e-mail addresses, Unicode NFKC, every invisible, bidi, control and format
+  character removed by category, every kind of space collapsed, `%` and `&`
+  neutralised (Discourse interpolates `%{...}` in descriptions and unescapes
+  entities after sanitising). Lengths are capped (name 50, description 500,
+  long description 1000). The long description is sanitised HTML (that is how
+  Discourse renders it) whose only link is ours, built from
+  `siwe_badges_app_url` after validation (https, plain host, no userinfo,
+  query or fragment). Images must be https (IPFS forms are rewritten to one
+  gateway), at most 2 MB, and actually a PNG, JPEG, GIF, WebP or SVG;
+  downloads go through `FileHelper.download`, which refuses private and
+  loopback addresses and re-checks redirects. A whole download is cut off
+  after 25 seconds, and a source that failed is not tried again for 24 hours
+  (unless the badge points at another URL).
+* **Names:** Discourse badge names are unique and double as translation keys.
+  A name that is taken (case, spaces, invisible characters and Unicode
+  compatibility forms ignored) gets the suffix ` (#<token id>)`.
+  A chosen name is kept until the chain name really changes.
+* **State:** the badge-to-token mapping lives in the plugin store (key
+  `badge_mirror:token:<id>`: badge id, uri, image source and hash, upload id,
+  last seen, archived). There is no table and no migration. `Badge.query` is
+  NULL, `system` false, `multiple_grant` false; official badges are Gold,
+  community badges Silver (constants in `badge_catalog.rb`).
+* **Duplicates:** accounts that share any address are one person; the lowest
+  user id keeps the badges. This does not depend on which address is the
+  account's wallet today. The person is judged by the holdings of ALL the
+  group's addresses, so a badge that sits only on a duplicate's address still
+  counts. A duplicate's badge is never revoked on an unreadable balance. With
+  one address per member this rule changes nothing.
+* **Who is evaluated:** active, not staged, not anonymous, not suspended, not
+  silenced, with a wallet on record. Everyone else is left exactly as is.
+
+### Safety
+
+* Any source problem blocks every revoke of that run: gateway error or bad
+  response, a catalog that is empty or less than half the size of the last
+  one (or that would archive most mirrored badges), an RPC error, a wrong
+  chain or contract, a blank RPC URL, or no balance readable at all.
+* A member must be seen without the badge `siwe_badges_revoke_confirmations`
+  runs in a row (default 2, so about two hours) before it is revoked.
+* Brake: more than `max(siwe_badges_revoke_floor, siwe_badges_revoke_percent
+  of current grants)` revokes in one run revokes nobody, per badge and across
+  the whole run. A brake, or a blocked run, raises a revoke hold, shown in
+  the report and cleared by the next clean full run.
+  After checking the report, `rake 'siwe:badges:sync[enforce,force]'` skips
+  the counters and the brakes once.
+* Only the hourly full run revokes. The per-login job is add-only: it never
+  revokes and never reads, advances or writes the counters or the hold, so it
+  cannot race the full run or confirm an absence on its own.
+* A badge whose Badge row was deleted is rebuilt as a fresh badge: its first
+  pass over the holders is silent again (no notification for every holder).
+* Mode `log` reads and reports; it writes no badge, grant, upload, setting or
+  counter. Only the report is stored.
+
+### Settings
+
+| Setting | Meaning |
+| --- | --- |
+| `siwe_badges_sync_mode` | `off` (default), `log` (report only), `enforce`. |
+| `siwe_badges_community_allowlist` | Community badge token ids to mirror (pipe separated). |
+| `siwe_badges_revoke_floor`, `siwe_badges_revoke_percent` | The revoke brake (5 and 20 by default). |
+| `siwe_badges_revoke_confirmations` | Runs in a row before a revoke or an archive (2). |
+| `siwe_badges_notify_on_grant` | Notify members of new grants (true). The first pass over each badge is always silent. |
+| `siwe_badges_app_url` | Base URL of the Society app for the link on each badge page (blank: no link). Used only when it is an https URL with a plain host, no userinfo, query, fragment or special characters; anything else means no link. |
+| `siwe_badges_disable_system` | Keep Discourse's built-in badges disabled (see below). |
+
+### Triggers
+
+* An hourly scheduled job (`Jobs::SiweBadgeMirror`) does the full reconcile
+  under a `DistributedMutex`. Only it archives badges and decides revokes for
+  everyone (after `siwe_badges_revoke_confirmations` runs in a row).
+* A per-login job (`Jobs::SyncSiweUserBadges`, enqueued from
+  `after_authenticate` and `after_create_account`, never calling the network
+  inline) grants that member what they hold, add-only, at most once an hour,
+  in `enforce` mode.
+
+### Rake tasks
+
+```bash
+rake 'siwe:badges:sync[log]'              # report only (the default)
+rake 'siwe:badges:sync[enforce]'          # apply
+rake 'siwe:badges:sync[enforce,force]'    # apply, skipping counters and brakes
+rake 'siwe:badges:report'                 # the last full report
+rake 'siwe:badges:disable_system[false]'  # disable the built-in badges (dry run without [false])
+rake 'siwe:badges:purge_system_grants[false]' # DESTRUCTIVE, opt-in (dry run without [false])
+```
+
+Grants and revokes are written to the staff action log as `siwe_badge_sync`.
+
+### Rollout order
+
+1. Deploy with `siwe_badges_sync_mode` = `off`. Set the subgraph URL and token
+   and the badges RPC URL, chain id and contract; set `siwe_badges_app_url`.
+2. Turn the mode to `log`. Read `rake siwe:badges:report`: the badges that
+   would be created, their names (collisions), and who would get what.
+   Check the member list and the duplicate accounts it skipped.
+3. Turn the mode to `enforce`. The first run creates the badges and grants
+   silently (the backfill). From the next run on, new holders are notified
+   (`siwe_badges_notify_on_grant`).
+4. Disable the built-in badges: `rake 'siwe:badges:disable_system'` shows what
+   it would do, then `rake 'siwe:badges:disable_system[false]'`. This only
+   disables; it keeps `enable_badges` on (turning that off makes grants
+   return early and `/badges` 404) and deletes nothing. Set
+   `siwe_badges_disable_system` so new built-in badges added by a Discourse
+   upgrade are disabled again by the hourly job. (Discourse's own seed does
+   not set `enabled` on existing badges, so an upgrade does not re-enable the
+   ones already disabled.)
+5. Optional and destructive: after a database backup, look at
+   `rake siwe:badges:purge_system_grants` (counts only), then
+   `rake 'siwe:badges:purge_system_grants[false]'` to delete the built-in
+   badges' user grants and their notifications. Check titles and featured
+   badges first.
+
+### Caveats
+
+* The native badge page lists forum users only. Wallet holders who never
+  joined the forum do not appear, so the on-chain holder count and the
+  outpost are the source of truth.
+* Manual edits to a synced badge (name, description, enabled, type) are
+  overwritten on the next run, and manual grants of a synced badge to members
+  with a wallet are revoked by the reconcile.
+* Members without a wallet on record (staff or legacy accounts) get no badges
+  and are never touched. `granted_at` is the sync time: the subgraph has no
+  mint timestamp.
+* Badge images are fetched once per source URL (at most 25 per run, so the
+  first import of a large catalog takes a few runs). A failed fetch keeps the
+  old image and is retried.
+* Badges are read on the member's signed-in `wallet_address` only.
+* The on-chain holder count is not shown: the `Badges` operation does not
+  select `holdersCount`.
 
 ## Troubleshooting and engineering notes
 
