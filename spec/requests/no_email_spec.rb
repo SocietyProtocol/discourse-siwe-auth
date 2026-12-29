@@ -299,7 +299,7 @@ RSpec.describe "Accounts without an email address" do
     expect(ActionMailer::Base.deliveries).to be_empty
   end
 
-  # The way back for a member who lost the wallet, with the existing admin pages.
+  # The way back for a member who lost the wallet.
   describe "a new wallet for an existing account" do
     fab!(:admin)
     fab!(:member) { Fabricate(:user, refresh_auto_groups: true) }
@@ -323,7 +323,74 @@ RSpec.describe "Accounts without an email address" do
       expect(response.status).to eq(200)
     end
 
-    it "is attached by an admin with the steps of the README" do
+    def change_wallet(wallet = address)
+      sign_in(admin)
+      put "/discourse-siwe/admin/users/#{member.id}/wallet.json", params: { wallet: wallet }
+      response.status
+    end
+
+    # Somebody else at another computer.
+    def start_afresh
+      reset!
+      host!(Discourse.current_hostname)
+    end
+
+    describe "with the field on the admin page" do
+      before { entered_before(member, "#{old_key.address.to_s.downcase}@wallet.invalid") }
+
+      it "moves the account to the new wallet and its placeholder" do
+        expect(change_wallet).to eq(200)
+        expect(member.reload.emails).to eq([placeholder])
+
+        start_afresh
+        expect(sign_in_with(key)).to include("authenticated" => true)
+        start_afresh
+        data = sign_in_with(old_key)
+        expect(register(email: data["email"], username: "somebody_new")).to include("active" => true)
+        expect(member.user_associated_accounts.pluck(:provider_uid)).to eq([address])
+      end
+
+      it "does not lose the new wallet to a sign-up form that is still open" do
+        data = sign_in_with(key)
+        DiscourseSiwe::WalletChange.call(member, address, actor: admin)
+        # Discourse answers a taken address as it answers a new one, so look at what is stored.
+        register(email: data["email"], username: "newcomer")
+        expect(User.exists?(username: "newcomer")).to eq(false)
+        expect(linked_user).to eq(member)
+        expect(sign_in_with(key)).to include("authenticated" => true)
+      end
+
+      it "works after the member signed up again with the new wallet" do
+        register(email: sign_in_with(key)["email"], username: "temporary")
+        temporary = linked_user
+        expect(change_wallet).to eq(422)
+        expect(response.parsed_body["errors"].first).to include("temporary")
+
+        put "/admin/users/#{temporary.id}/delete_associated_accounts.json"
+        expect(change_wallet).to eq(200)
+        expect(member.reload.email).to match(/\A#{wallet}-\h{16}@wallet\.invalid\z/)
+        start_afresh
+        expect(sign_in_with(key)).to include("authenticated" => true)
+        expect(linked_user).to eq(member)
+      end
+
+      # The change sets a password that nobody knows, and no mail can replace it.
+      it "keeps the member from removing the new wallet, also with local logins" do
+        SiteSetting.enable_local_logins = true
+        change_wallet
+        sign_in(member.reload)
+        post "/u/#{member.username}/preferences/revoke-account.json", params: { provider_name: "siwe" }
+        expect(response.parsed_body).to include("success" => false, "message" => I18n.t("siwe.only_way_in"))
+        expect(linked_user).to eq(member)
+
+        another = Eth::Key.new
+        post "#{prepare_connecting(another)}.json"
+        expect(response.status).to eq(200)
+        expect(member.user_associated_accounts.reload.pluck(:provider_uid)).to eq([another.address.to_s])
+      end
+    end
+
+    it "can also be attached by merging accounts" do
       post_by_member = Fabricate(:post, user: member)
       # The member shows control of the new wallet by signing in with it.
       data = sign_in_with(key)

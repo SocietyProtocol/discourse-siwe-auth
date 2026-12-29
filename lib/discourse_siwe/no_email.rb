@@ -30,13 +30,29 @@ module DiscourseSiwe
 
     module_function
 
+    def address(wallet)
+      "#{wallet.downcase}@#{DOMAIN}"
+    end
+
     # Somebody may have entered the address as their own before this plugin refused
     # it. That account is somebody else's: the wallet gets another address.
     def placeholder(wallet)
-      wallet = wallet.downcase
-      address = "#{wallet}@#{DOMAIN}"
+      address = address(wallet)
       taken = UserEmail.where('lower(email) = :a OR lower(normalized_email) = :a', a: address).exists?
-      taken ? "#{wallet}-#{SecureRandom.hex(8)}@#{DOMAIN}" : address
+      taken ? address("#{wallet}-#{SecureRandom.hex(8)}") : address
+    end
+
+    # A placeholder belongs to the wallet. Real addresses are the member's and
+    # stay, unless the caller says that they are not.
+    def move_to(user, wallet, remove_real: false)
+      user.user_emails.secondary.destroy_all if remove_real
+      store_placeholder(user, wallet) if remove_real || user.email.end_with?("@#{DOMAIN}")
+    end
+
+    def store_placeholder(user, wallet)
+      # The rules for addresses, such as the list of allowed domains, are for what people enter.
+      user.primary_email.skip_validate_email = true
+      user.primary_email.update!(email: placeholder(wallet))
     end
 
     # Text that looks like an address, for PostgreSQL and Ruby alike. The first group keeps
@@ -88,10 +104,7 @@ module DiscourseSiwe
     # Cannot be undone, like everything below.
     def remove_from(user, wallet)
       User.transaction do
-        new = user.email.end_with?('.invalid') ? user.email : placeholder(wallet)
-        # The list of allowed domains is meant for sign-ups.
-        user.primary_email.skip_validate_email = true
-        user.primary_email.update!(email: new)
+        store_placeholder(user, wallet) unless user.email.end_with?('.invalid')
         user.user_emails.secondary.where("email NOT LIKE '%.invalid'").destroy_all
       end
     end

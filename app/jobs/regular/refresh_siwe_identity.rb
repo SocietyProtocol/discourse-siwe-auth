@@ -13,10 +13,13 @@ module Jobs
       return unless wallet.present?
 
       society = DiscourseSiwe::IdentityResolver.resolve(wallet)
-      DiscourseSiwe::IdentityStore.store_society(user, society)
-      user.save_custom_fields
-      DiscourseSiwe::DisplayNameApplier.apply(user)
-      user.save!
+      user.with_credential_lock do
+        user.reload
+        # The account may have got another wallet during the lookup.
+        next if user.custom_fields['wallet_address'] != wallet
+
+        DiscourseSiwe::DisplayNameApplier.refresh(user) { DiscourseSiwe::IdentityStore.store_society(user, society) }
+      end
     end
   end
 end

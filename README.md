@@ -269,28 +269,52 @@ command helps a forum that has lost all its admins.
 
 ### A lost wallet
 
-Nobody can mail a member a link, so an admin has to attach the new wallet. Moderators
-cannot. First make sure, over a channel you trust, that it is the same person: this gives
-the account away.
+Nobody can mail a member a link, so an admin gives the account another wallet:
 
-1. The member signs in with the **new** wallet and picks any free name. This proves that the
-   new wallet is theirs.
-2. On the admin page of the **old** account, use "Suspend". Do this first: a session that is
-   still open could otherwise link another wallet while you work.
-3. On the same page press "Show" next to "Associated Accounts" and use "Delete associated
-   accounts", then "Log out". The old wallet can no longer sign in, and open sessions end.
-4. On the admin page of the **new** account, use "Merge" with the old username as the target.
-   Check the direction twice: the account whose page you are on is deleted.
-5. On the admin page of the **old** account, check that "Associated Accounts" shows the new
-   wallet (or its ENS name). If it does, use "Unsuspend". If it does not, leave the account
-   suspended and start again at step 1.
-6. Ask the member to sign in with the new wallet. They must see the old account, with its posts
-   and settings.
+1. **Make sure who is asking**, over a channel you trust. Whoever has the new wallet gets the
+   account. If you are not sure, do not do it.
+2. Open the admin page of the member, enter the address under "New wallet address", press
+   "Change wallet" and compare the addresses in the question.
+3. If the account has an email address, the question shows it. **Whoever reads mail there can set
+   a new password and get in, also after the change**, and the holder of the old wallet may have
+   entered it. Unless you know that it is the member's, tick the box that removes it. The member
+   can enter one again where the forum allows that.
 
-Groups that came from badges on the old wallet end with the next group sync. If the old
-wallet was stolen, also look for app access you do not know in the member's Preferences >
-Security, and for a second factor on the admin page: the thief may have added them.
-A member who still has the old wallet and wants to change it goes the same way.
+The member signs in with the new wallet and has the account as before, with name, posts and
+settings. Only admins see the field, and the server checks it. The staff log keeps both
+addresses. Nobody gets a mail or a message.
+
+* **The old wallet no longer opens the account.** All sessions end, and so does everything else
+  that opens it: app keys, API keys that act as this member, passkeys, other linked logins, links
+  that were already mailed or begun, and the password. An email address stays unless you remove it
+  in the question. The old wallet can still sign up as somebody new.
+* **Two-factor authentication stays on.** It opens nothing by itself, and it protects the member
+  if somebody else talked you into this. If the member lost it too, or a thief may have turned
+  it on, use "Disable" on the same page.
+* **What the old wallet gave goes**: groups that came from badges at once, mirrored badges with
+  the next full runs of the badge sync, the ENS and Society names, a picture that came from
+  them, and a display name made from them. The next sign-in brings those of the new wallet.
+  With group sync in `log` mode the groups stay, as everywhere. They also stay for admins,
+  moderators, owners of the group and exempt usernames, whom the sync never removes: look at
+  their groups yourself. A name or picture that the member chose stays. The username never
+  changes by itself; you can change it on the same page.
+* A wallet that belongs to another account is refused, and the message names that account.
+  This happens when the member has already signed up again with the new wallet.
+* For the account of an admin, Discourse asks you to sign in with your own wallet once more if
+  your last sign-in was more than five minutes ago. No mail is needed. Enter the address again
+  after that.
+* An address in `DISCOURSE_DEVELOPER_EMAILS` makes the account of that wallet an admin. While the old
+  wallet is listed there, the change is refused: take it out and restart the forum first.
+* If the wallet of an admin was **stolen**, also look at what the thief may have made as an
+  admin: API keys, webhooks, and other admins.
+
+If the only admin lost the wallet, somebody with access to the server does the same there.
+It takes effect at once, unless the account has an email address: then it changes nothing,
+shows the address, and asks you to add `,keep_email` or `,remove_email` after the wallet.
+
+```bash
+bundle exec rake 'siwe:wallet:change[USERNAME,0x...]'
+```
 
 ### Existing accounts
 
@@ -565,7 +589,7 @@ with `LoadError: cannot load such file -- digest/keccak`. `-rtime` loads
 
 ### Discourse specs
 
-`spec/` holds the specs for sign-in, wallet links and accounts without email. They run in a Discourse
+`spec/` holds the specs for sign-in, wallet links, changing a wallet and accounts without email. They run in a Discourse
 checkout with this plugin in `plugins/`:
 
 ```bash
