@@ -127,6 +127,7 @@ WalletConnect / Reown project ID. Without a project ID, only injected wallets
 | **Discourse siwe enabled** | Enable or disable Sign-In with Ethereum authentication. |
 | **Siwe ethereum rpc url** | _Optional, secret._ An Ethereum JSON-RPC endpoint used for ENS name/avatar resolution and EIP-1271 signature verification (required for smart contract wallets like SAFE). A dedicated provider (Alchemy, Infura) is recommended. Example: `https://mainnet.infura.io/v3/YOUR_KEY`. |
 | **Siwe project ID** | _Optional._ A WalletConnect / Reown project ID. Without it, only injected wallets (MetaMask, Safe, etc.) are available. To enable WalletConnect, create a free project ID at [dashboard.reown.com](https://dashboard.reown.com). |
+| **Siwe no email** | Accounts without an email address: new members are never asked for one. Off by default. See [Accounts without email](#accounts-without-email). |
 | **Siwe statement** | The human-readable statement shown in the SIWE message. Defaults to "Sign in with Ethereum". |
 | **Siwe society enabled** | Enable Society Protocol identity resolution and the display-identity toggle. |
 | **Siwe society subgraph url** | _Optional._ The Society Protocol subgraph endpoint. Defaults to the live mainnet endpoint; leave blank to force direct RPC resolution. |
@@ -155,6 +156,118 @@ so a profile-less identity is not cached. The `Users` document in
 `lib/discourse_siwe/identity_resolver.rb` is a copy of the gateway registry,
 and a unit test compares it (and the `Users` policy's `id`, `id_in`, and array
 limit) when the subgraph repo sits next to this one.
+
+## Accounts without email
+
+With `siwe_no_email` on, a wallet is all a member needs. A first sign-in asks
+only for a username; the account is active at once and no mail is sent. Discourse
+needs an address for every account, so the plugin stores a placeholder made from
+the wallet: `0x…@wallet.invalid`. Domains under `.invalid` do not exist, and
+Discourse never sends a mail there.
+
+* The placeholder is only given to **new** accounts. An existing account is found by
+  its linked wallet alone, never by an address. If somebody entered the placeholder
+  of your wallet as their own address before, you get another one.
+* The browser cannot change it: Discourse keeps it in the session and refuses a
+  sign-up with any other address.
+* `auth_skip_create_confirm` stays off. It would skip the form, and with it the
+  choice of a username: everybody would start as the first 20 characters of the
+  wallet address.
+* The plugin hides what no setting hides: the address at sign-up, on the profile and
+  in the preferences, the Emails tab, and the banner "All outgoing email has been
+  globally disabled". Admins still see the placeholder on the admin page of a member.
+
+### Discourse settings that belong to it
+
+| Setting | Value | Why |
+| --- | --- | --- |
+| `siwe_no_email` | on | |
+| `enable_local_logins` | off | No password sign-up or login, which would ask for an address. |
+| `enable_local_logins_via_email` | off | No login by mailed link or code. |
+| `email_editable` | off | Nobody can enter an address later. |
+| `disable_emails` | `yes` | Discourse prepares no notification mails. |
+| `disable_digest_emails` | on | No summaries. |
+| `new_version_emails` | off | Would go to `contact_email`. |
+| `invalidate_inactive_admin_email_after_days` | `0` | **Important.** Otherwise an admin who is away for a year loses the account and its wallet, and only a mail would bring it back. |
+| `allow_bulk_invite` | off | Invites from a list of addresses. |
+| `send_email_messages_allowed_groups` | empty | No private messages to addresses. |
+| `allow_email_invites` | off | Invite links only. Hidden setting, see below. |
+| `enable_secondary_emails` | off | Hidden setting, see below. |
+
+Keep these at their defaults: `reply_by_email_enabled`, `email_in`,
+`manual_polling_enabled`, `pop3_polling_enabled`, `auth_overrides_email`,
+`enable_local_logins_via_code`, `moderators_view_emails` and
+`allow_all_users_to_flag_illegal_content` off, `disable_mailing_list_mode` and
+`enforce_second_factor_on_external_auth` on, `allowed_email_domains` empty (a list there
+would refuse the placeholder).
+
+Hidden settings are not in the admin pages. Set them in the environment
+(`DISCOURSE_ALLOW_EMAIL_INVITES=false`, `DISCOURSE_ENABLE_SECONDARY_EMAILS=false`) or once
+with `rails runner 'SiteSetting.allow_email_invites = false'`.
+
+The SMTP settings can be left out. Mail to a placeholder is dropped before Discourse
+looks for a mail server. Mail to a real address, for example the test mail an admin can
+send, fails in the background and shows up in the log.
+
+### What needed a mail, and what to do instead
+
+| | Without mail |
+| --- | --- |
+| Making somebody an admin | Works for an admin with a second factor. Without one, Discourse only says that it sent a mail, and nothing happens. **Every admin should turn on two-factor authentication** (Preferences > Security) and save the backup codes. |
+| Confirming it is you before a sensitive change | Works: "Sign in with Ethereum" again. |
+| Downloading a backup | The button only sends a link by mail. Copy the file on the server (`public/backups/default`), or make the link there: `rails runner 'puts EmailBackupToken.set(User.find_by_username("NAME").id)'`, then open `/admin/backups/FILE?token=TOKEN` signed in as that admin, within a day. |
+| `/u/admin-login` | The page answers, but its mail never comes. With access to the server: `rails runner 'u = User.find_by_username("NAME"); puts "#{Discourse.base_url}/session/email-login/#{u.email_tokens.create!(email: u.email, scope: EmailToken.scopes[:email_login]).token}"'` prints a link that signs this admin in once. Treat it like a password. |
+| Admins who are away for long | Kept, with the setting above. |
+| `DISCOURSE_DEVELOPER_EMAILS` | Takes placeholders (lowercase): `0x…@wallet.invalid` makes the account of that wallet an admin when it signs in. |
+| Invites | By link, no longer by mail. |
+| Deleting an account, data export, flags, reviews, approval, suspension | Work. Members get a message in the forum where there is one; a rejected or suspended person gets no mail, so tell them another way. |
+| Notifications | In the forum and as browser notifications. No mails and no summaries. |
+
+### A lost wallet
+
+Nobody can mail a member a link, so an admin has to attach the new wallet. Moderators
+cannot. First make sure, over a channel you trust, that it is the same person: this gives
+the account away.
+
+1. The member signs in with the **new** wallet and picks any free name. This proves that the
+   new wallet is theirs.
+2. On the admin page of the **old** account, use "Delete associated accounts", then "Log out". The
+   old wallet can no longer sign in, and sessions that are still open end.
+3. On the admin page of the **new** account, use "Merge" with the old username as the target.
+   Check the direction twice: the account whose page you are on is deleted.
+
+The member signs in with the new wallet and has the old account, with posts and settings.
+Groups that came from badges on the old wallet end with the next group sync. If the old
+wallet was stolen, also look for app access you do not know in the member's Preferences >
+Security, and for a second factor on the admin page: the thief may have added them.
+A member who still has the old wallet and wants to change it goes the same way.
+
+### Existing accounts
+
+Accounts that already have an address keep it and sign in as before. To remove the
+addresses:
+
+```bash
+bundle exec rake siwe:emails:remove         # dry run, changes nothing
+bundle exec rake 'siwe:emails:remove[false]'
+```
+
+It prints counts and usernames, never an address. **It cannot be undone** without a copy
+of the database, so make one first, and check that every admin can sign in with a wallet.
+
+* Accounts without a linked wallet are listed and left alone: they could not sign in any more.
+* It removes secondary addresses, tokens, change requests, mail logs, received mails, mailed
+  codes, and the address in invites, reviews, the staff log and other linked logins.
+* It does not touch posts that quote an address, blocked addresses (`screened_emails`), stored
+  webhook calls, the server's log files, and backups. Delete old backups yourself when you no
+  longer need the way back.
+* Members who never confirmed their address are listed as not active. An admin can activate
+  them. Discourse deletes them after 14 days if they never posted, and the wallet can then
+  sign up again.
+
+To go back for new members, turn `siwe_no_email` off, `enable_local_logins_via_email`,
+`email_editable` and the SMTP settings on, and set `disable_emails` to `no`. Accounts with a
+placeholder go on working with their wallet and can then enter an address.
 
 ## Groups follow badges
 
