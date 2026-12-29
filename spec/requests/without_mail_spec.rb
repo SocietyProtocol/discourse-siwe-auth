@@ -28,6 +28,7 @@ RSpec.describe "A forum without email" do
     SiteSetting.enable_secondary_emails = false
     SiteSetting.enable_passkeys = false
     SiteSetting.send_email_messages_allowed_groups = ""
+    SiteSetting.enable_staged_users = false
 
     [admin, member].each { |user| user.primary_email.update_columns(email: "#{user.username.downcase}@wallet.invalid") }
     link(admin, key)
@@ -207,6 +208,22 @@ RSpec.describe "A forum without email" do
     post "/invites.json", params: { max_redemptions_allowed: 5 }
     expect(response.status).to eq(200)
     expect(response.parsed_body["link"]).to be_present
+  end
+
+  it "does not let staff write to an address, which would make an account for it" do
+    sign_in(admin)
+    message = {
+      title: "A message to somebody without an account",
+      raw: "This is the text of the message.",
+      archetype: "private_message",
+      target_recipients: "friend@example.com",
+    }
+    expect { post "/posts.json", params: message }.not_to change { User.count }
+    expect(response.status).to eq(422)
+
+    # The setting that this needs.
+    SiteSetting.enable_staged_users = true
+    expect { post "/posts.json", params: message }.to change { User.where(staged: true).count }.by(1)
   end
 
   it "does not let members change or add an address" do

@@ -198,7 +198,8 @@ Discourse never sends a mail there.
 | `new_version_emails` | off | Would go to `contact_email`. |
 | `invalidate_inactive_admin_email_after_days` | `0` | **Important.** Otherwise an admin who is away for a year loses the account and its wallet, and only a mail would bring it back. |
 | `allow_bulk_invite` | off | Invites from a list of addresses. |
-| `send_email_messages_allowed_groups` | empty | No private messages to addresses. |
+| `enable_staged_users` | off | No private messages to addresses, and no accounts made for them. |
+| `send_email_messages_allowed_groups` | empty | The same. Discourse always keeps admins and moderators in this list, so the setting above is needed too. |
 | `share_links` | without `email` | The share menu offers "Send via email". |
 | `gravatar_enabled` | off | Pictures by address, and the dialog shows the address. |
 | `automatically_download_gravatars` | off | Discourse would ask gravatar.com about every placeholder. |
