@@ -19,52 +19,166 @@ module DiscourseSiwe
       taken ? "#{wallet}-#{SecureRandom.hex(8)}@#{DOMAIN}" : address
     end
 
+    # Text that looks like an address, for PostgreSQL and Ruby alike. The first group keeps
+    # an escape out of the address: "\nann@…" in JSON, "%3Aann%40…" in a URL.
+    # Not .invalid, and not picture names like logo@2x.png.
+    ADDRESS = '(\\\\[bfnrt]|\\\\u[0-9a-f]{4}|%[0-9a-f]{2})?([[:alnum:]._+-]+)(?:@|%40)' \
+              '(?![[:alnum:].-]*\.invalid(?:[^[:alnum:].-]|$)|[0-9.]+x\.)((?:[[:alnum:]-]+\.)+[[:alpha:]]{2,})'
+
+    # Where Discourse itself writes addresses. The search at the end knows them from here.
+    KNOWN = {
+      user_emails: %i[email normalized_email],
+      email_tokens: %i[email],
+      email_change_requests: %i[old_email new_email],
+      email_login_codes: %i[email],
+      email_logs: %i[to_address cc_addresses bcc_addresses],
+      skipped_email_logs: %i[to_address],
+      incoming_emails: %i[from_address to_addresses cc_addresses],
+      invites: %i[email],
+      single_sign_on_records: %i[external_email],
+      user_associated_accounts: %i[info],
+      oauth2_user_infos: %i[email],
+      user_histories: %i[email],
+      screened_emails: %i[email]
+    }.freeze
+
+    # Of no use on a forum that never mails.
+    EMPTIED = %i[email_logs skipped_email_logs incoming_emails email_tokens email_change_requests
+                 email_login_codes screened_emails].freeze
+
+    # Only the address is taken out of the text. Some tables belong to other plugins or versions.
+    CLEANED = {
+      user_histories: %i[details context subject previous_value new_value],
+      drafts: %i[data],
+      chat_drafts: %i[data],
+      invites: %i[custom_message description],
+      reviewables: %i[payload],
+      user_associated_accounts: %i[info],
+      search_logs: %i[term],
+      web_hook_events: %i[headers payload response_headers response_body],
+      dsa_notices: %i[email],
+      user_open_ids: %i[email]
+    }.freeze
+
     def accounts_with_email
       real = UserEmail.where("email NOT LIKE '%.invalid'").select(:user_id)
-      User.human_users.where(staged: false, id: real).order(:id)
+      User.human_users.where(id: real).order(:id)
     end
 
-    # Cannot be undone. Follows Discourse's own UserAnonymizer.
+    # Cannot be undone, like everything below.
     def remove_from(user, wallet)
       User.transaction do
-        old = user.user_emails.pluck(:email)
-        old += user.user_associated_accounts.pluck(Arel.sql("info->>'email'")).compact.map(&:downcase)
-        old += user.email_change_requests.pluck(:old_email, :new_email).flatten.compact
-        old = old.uniq.reject { |email| email.end_with?('.invalid') }
         new = user.email.end_with?('.invalid') ? user.email : placeholder(wallet)
-
         # The list of allowed domains is meant for sign-ups.
         user.primary_email.skip_validate_email = true
         user.primary_email.update!(email: new)
         user.user_emails.secondary.where("email NOT LIKE '%.invalid'").destroy_all
-        user.email_change_requests.destroy_all
-        user.email_tokens.destroy_all
-        user.oauth2_user_infos.destroy_all
-        user.single_sign_on_record&.destroy!
-        user.user_associated_accounts.where.not(provider_name: 'siwe').find_each do |account|
-          account.update!(info: account.info.except('email'), extra: {}, credentials: {})
-        end
-
-        EmailLog.where(user_id: user.id).or(EmailLog.where(to_address: old)).delete_all
-        SkippedEmailLog.where(user_id: user.id).or(SkippedEmailLog.where(to_address: old)).delete_all
-        IncomingEmail.where(user_id: user.id).or(IncomingEmail.where(from_address: old)).delete_all
-        EmailLoginCode.where(email: old).delete_all
-        Invite.with_deleted.where(email: old).update_all(email: new)
-        Post.with_deleted.where(user_id: user.id).where.not(raw_email: nil).update_all(raw_email: nil)
-        ReviewableUser.where(target_id: user.id).find_each do |reviewable|
-          reviewable.update!(payload: reviewable.payload.merge('email' => new)) if reviewable.payload&.key?('email')
-        end
-        remove_from_staff_log(user, old)
       end
     end
 
-    def remove_from_staff_log(user, old)
-      entries = UserHistory.where(target_user_id: user.id).or(UserHistory.where(acting_user_id: user.id))
-      entries.where(email: old).update_all(email: nil)
-      UserHistory.where(email: old).update_all(email: nil)
-      %w[details context previous_value new_value].product(old).each do |column, email|
-        entries.where("strpos(#{column}, ?) > 0", email)
-               .update_all(["#{column} = replace(#{column}, ?, ?)", email, REMOVED])
+    def remove_everywhere_else
+      ActiveRecord::Base.transaction do
+        EMPTIED.each { |table| DB.exec("DELETE FROM #{table}") }
+        UserHistory.where.not(email: nil).update_all(email: nil)
+        Oauth2UserInfo.where.not(email: nil).update_all(email: nil)
+        Post.with_deleted.where.not(raw_email: nil).update_all(raw_email: nil)
+        # Without any address the invite would be open to everybody who has the link.
+        Invite.with_deleted.where.not(email: nil).update_all(email: "removed@#{DOMAIN}")
+        SingleSignOnRecord.update_all("external_email = NULL, last_payload = 'external_id=' || external_id")
+        UserAssociatedAccount.where.not(provider_name: 'siwe')
+                             .update_all("info = info - 'email', extra = '{}', credentials = '{}'")
+        CLEANED.each { |table, columns| clean(table, columns) }
+      end
+    end
+
+    def clean(table, columns)
+      db = ActiveRecord::Base.connection
+      return unless db.table_exists?(table)
+
+      db.columns(table).select { |column| columns.include?(column.name.to_sym) }.each do |column|
+        DB.exec(<<~SQL)
+          UPDATE #{table}
+          SET #{column.name} = regexp_replace(#{column.name}::text, '#{ADDRESS}', '\\1#{REMOVED}', 'gi')::#{column.sql_type}
+          WHERE #{column.name}::text ~* '#{ADDRESS}'
+        SQL
+      end
+    end
+
+    # Files cannot be rolled back, so this is not part of the transaction above.
+    # Follows UserExport.remove_old_exports, which waits two days.
+    def destroy_exports
+      UserExport.find_each do |export|
+        UserExport.transaction do
+          Post.where(topic_id: export.topic_id).find_each(&:destroy!) if export.topic_id
+          export.destroy!
+        end
+      end
+    end
+
+    # Jobs whose arguments or error hold an address: { class name => count } of those
+    # that can go (they only mail, or failed for good) and of those that still have work to do.
+    def jobs_with_address(remove:)
+      sets = Sidekiq::Queue.all + [Sidekiq::RetrySet.new, Sidekiq::ScheduledSet.new, Sidekiq::DeadSet.new]
+      useless, needed = sets.flat_map do |set|
+        set.select { |job| address?(job.value) && this_site?(job) }.map { |job| [job, set.is_a?(Sidekiq::DeadSet)] }
+      end.partition { |job, dead| dead || job.klass.include?('Email') }
+      useless.each { |job, _| job.delete } if remove
+      [useless, needed].map { |jobs| jobs.map { |job, _| job.klass }.tally }
+    end
+
+    def this_site?(job)
+      site = job.args.first.try(:[], 'current_site_id')
+      site.nil? || site == RailsMultisite::ConnectionManagement.current_db
+    end
+
+    def address?(text)
+      text.to_s.match?(Regexp.new(ADDRESS, Regexp::IGNORECASE))
+    end
+
+    # Names only: a person has to decide about these.
+    def settings_with_address
+      environment = GlobalSetting.provider.keys.select { |key| address?(GlobalSetting.provider.lookup(key, nil)) }
+      SiteSetting.provider.all.select { |setting| address?(setting.value) }.map(&:name).sort +
+        environment.map { |key| "DISCOURSE_#{key.to_s.upcase} (environment)" }
+    end
+
+    # In a table of this database session, so that no address appears in a statement or its log.
+    def remember_addresses
+      found = KNOWN.flat_map do |table, columns|
+        columns.map do |column|
+          "SELECT lower(m[2] || '@' || m[3]) AS address FROM #{table}, regexp_matches(#{column}::text, '#{ADDRESS}', 'gi') m"
+        end
+      end
+      DB.exec('DROP TABLE IF EXISTS pg_temp.siwe_old_addresses')
+      DB.exec("CREATE TEMP TABLE siwe_old_addresses AS #{found.join(' UNION ')}")
+    end
+
+    # Reads every text and JSON column once, in every schema: Discourse keeps the
+    # former tables in the schema "backup" after a restore.
+    # [["public.posts.raw", rows with a remembered address, rows with other text like one], ...]
+    def search_database
+      db = ActiveRecord::Base.connection
+      columns = DB.query_array(<<~SQL)
+        SELECT table_schema, table_name, column_name
+        FROM information_schema.columns JOIN information_schema.tables USING (table_schema, table_name)
+        WHERE table_type = 'BASE TABLE' AND table_schema NOT IN ('pg_catalog', 'information_schema')
+          AND ltrim(udt_name, '_') IN ('text', 'varchar', 'bpchar', 'citext', 'json', 'jsonb', 'hstore', 'xml', 'tsvector')
+        ORDER BY 1, 2, 3
+      SQL
+      columns.filter_map do |schema, table, column|
+        name = db.quote_column_name(column)
+        counts = DB.query_array(<<~SQL).first
+          SELECT count(*) FILTER (WHERE old), count(*) FILTER (WHERE NOT old)
+          FROM (
+            SELECT bool_or(address IS NOT NULL) AS old
+            FROM #{db.quote_table_name("#{schema}.#{table}")} t
+            CROSS JOIN regexp_matches(t.#{name}::text, '#{ADDRESS}', 'gi') m
+            LEFT JOIN siwe_old_addresses ON address = lower(m[2] || '@' || m[3])
+            WHERE strpos(t.#{name}::text, '@') > 0 OR strpos(t.#{name}::text, '%40') > 0
+            GROUP BY t.ctid
+          ) found
+        SQL
+        ["#{schema}.#{table}.#{column}", *counts] if counts.sum.positive?
       end
     end
   end
