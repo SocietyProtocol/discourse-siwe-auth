@@ -4,6 +4,17 @@ en:
       site_settings:
         categories:
           discourse_siwe: 'Sign in With Ethereum'
+      siwe_wallet:
+        title: 'Change the wallet'
+        wallet: 'Wallet'
+        none: 'none'
+        old: 'Old wallet address'
+        new: 'New wallet address'
+        button: 'Change wallet'
+        confirm: 'Whoever has the new wallet gets the account of %{username}. Only go on if you are sure who asked you.'
+        consequences: 'The old wallet can no longer sign in. All sessions, app keys, passkeys, other linked logins and the password stop working.'
+        second_factor: 'Two-factor authentication stays on. If the member no longer has it, or somebody else may have turned it on, disable it on this page afterwards.'
+        changed: 'Wallet changed. The member can sign in with the new wallet now.'
   js:
     discourse_siwe:
       identity:
