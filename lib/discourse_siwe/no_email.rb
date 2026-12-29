@@ -64,7 +64,7 @@ module DiscourseSiwe
 
     # Of no use on a forum that never mails.
     EMPTIED = %i[email_logs skipped_email_logs incoming_emails email_tokens email_change_requests
-                 email_login_codes screened_emails].freeze
+                 email_login_codes].freeze
 
     # Only the address is taken out of the text. Some tables belong to other plugins or versions.
     CLEANED = {
@@ -99,6 +99,8 @@ module DiscourseSiwe
     def remove_everywhere_else
       ActiveRecord::Base.transaction do
         EMPTIED.each { |table| DB.exec("DELETE FROM #{table}") }
+        # The others keep a wallet blocked.
+        ScreenedEmail.where("email NOT LIKE '%.invalid'").delete_all
         UserHistory.where.not(email: nil).update_all(email: nil)
         Oauth2UserInfo.where.not(email: nil).update_all(email: nil)
         Post.with_deleted.where.not(raw_email: nil).update_all(raw_email: nil)

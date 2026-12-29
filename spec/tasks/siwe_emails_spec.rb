@@ -126,6 +126,13 @@ RSpec.describe "siwe:emails:remove" do
     expect([EmailLog, IncomingEmail, EmailToken, ScreenedEmail].map(&:count)).to all(eq(0))
   end
 
+  it "keeps a wallet blocked that staff blocked" do
+    ScreenedEmail.block(placeholder)
+    ScreenedEmail.block("blocked@example.com")
+    run("false")
+    expect(ScreenedEmail.pluck(:email)).to eq([placeholder])
+  end
+
   it "clears the staff log, also after a merge and in any spelling" do
     admin = Fabricate(:admin)
     UserMerger.new(Fabricate(:user, email: "merged@example.com"), member, admin).merge!
