@@ -93,22 +93,6 @@ RSpec.describe "Accounts without an email address" do
     expect(ActionMailer::Base.deliveries).to be_empty
   end
 
-  it "does not let the browser choose the address" do
-    user = Fabricate(:user)
-    data = sign_in_with(key)
-
-    ["me@example.com", user.email, "x#{data["email"]}", "#{"0x" + "1" * 40}@wallet.invalid"].each do |email|
-      expect(register(email: email, username: "newcomer")).to include("success" => false)
-    end
-    expect(User.exists?(username: "newcomer")).to eq(false)
-    expect(linked_user).to eq(nil)
-  end
-
-  it "does not create an account for somebody who has not signed in with a wallet" do
-    register(email: placeholder, username: "newcomer")
-    expect(response.status).to eq(403)
-  end
-
   # Else a stranger could hold the address of somebody else's wallet.
   describe "a placeholder that a person enters" do
     before do
@@ -170,7 +154,23 @@ RSpec.describe "Accounts without an email address" do
     end
   end
 
-  # Earlier versions let people enter it.
+  it "does not let the browser choose the address" do
+    user = Fabricate(:user)
+    data = sign_in_with(key)
+
+    ["me@example.com", user.email, "x#{data["email"]}", "#{"0x" + "1" * 40}@wallet.invalid"].each do |email|
+      expect(register(email: email, username: "newcomer")).to include("success" => false)
+    end
+    expect(User.exists?(username: "newcomer")).to eq(false)
+    expect(linked_user).to eq(nil)
+  end
+
+  it "does not create an account for somebody who has not signed in with a wallet" do
+    register(email: placeholder, username: "newcomer")
+    expect(response.status).to eq(403)
+  end
+
+  # The address is public, so somebody may have typed it before.
   describe "when an account already has the placeholder of the wallet" do
     def expect_a_new_account(other)
       data = sign_in_with(key)
