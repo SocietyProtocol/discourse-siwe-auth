@@ -165,24 +165,25 @@ needs an address for every account, so the plugin stores a placeholder made from
 the wallet: `0x…@wallet.invalid`. Domains under `.invalid` do not exist, and
 Discourse never sends a mail there.
 
-* The placeholder is only given to **new** accounts. An existing account is found by
-  its linked wallet alone, never by an address.
+* At sign-in only **new** accounts get a placeholder. An existing account is found by its
+  linked wallet alone, never by an address, and keeps the address it has until you
+  [remove it](#existing-accounts).
 * Nobody can enter an address `@wallet.invalid`, whether `siwe_no_email` is on or off: not at
-  sign-up, in the preferences, in an invite, or through the API. If somebody entered the
-  placeholder of your wallet before version 1.12, you get another one.
+  sign-up, in the preferences, in an invite, or through the API. The browser cannot change the
+  placeholder either: Discourse keeps it in the session and refuses a sign-up with any other
+  address. If somebody entered the placeholder of a wallet before version 1.12, that wallet
+  gets another one.
 * If staff delete an account and block its address, its wallet cannot sign up again. An admin
   can undo this under Admin > Logs > Screened Emails.
 * Nobody can remove their wallet in the preferences while nothing else opens the account.
-  Without local logins an old password or a passkey does not open it. Another wallet can
-  still take its place.
-* The browser cannot change it: Discourse keeps it in the session and refuses a
-  sign-up with any other address.
-* `auth_skip_create_confirm` stays off. It would skip the form, and with it the
-  choice of a username: everybody would start as the first 20 characters of the
-  wallet address.
-* The plugin hides what no setting hides: the address at sign-up, on the profile and
-  in the preferences, the Emails tab, the address field of the invite dialog, and the banner "All outgoing email has been
-  globally disabled". Admins still see the placeholder on the admin page of a member.
+  Without local logins an old password or a passkey does not open it. An admin can attach
+  another wallet, see [A lost wallet](#a-lost-wallet).
+* The plugin hides what no setting hides: the address at sign-up, on the profile and in the
+  preferences, the Emails tab, the address field of the invite dialog, and the banner "All
+  outgoing email has been globally disabled". Admins still see the placeholder on the admin
+  page of a member.
+* `auth_skip_create_confirm` stays off. It would skip the form, and with it the choice of a
+  username: everybody would start as the first 20 characters of the wallet address.
 
 ### Discourse settings that belong to it
 
@@ -199,7 +200,7 @@ Discourse never sends a mail there.
 | `invalidate_inactive_admin_email_after_days` | `0` | **Important.** Otherwise an admin who is away for a year loses the account and its wallet, and only a mail would bring it back. |
 | `allow_bulk_invite` | off | Invites from a list of addresses. |
 | `enable_staged_users` | off | No private messages to addresses, and no accounts made for them. |
-| `send_email_messages_allowed_groups` | empty | The same. Discourse always keeps admins and moderators in this list, so the setting above is needed too. |
+| `send_email_messages_allowed_groups` | empty | The same for members, should staged users come back on. Not enough alone: Discourse always keeps admins and moderators in this list. |
 | `share_links` | without `email` | The share menu offers "Send via email". |
 | `gravatar_enabled` | off | Pictures by address, and the dialog shows the address. |
 | `automatically_download_gravatars` | off | Discourse would ask gravatar.com about every placeholder. |
@@ -211,19 +212,21 @@ Keep these at their defaults: `reply_by_email_enabled`, `email_in`,
 `enable_local_logins_via_code`, `moderators_view_emails` and
 `allow_all_users_to_flag_illegal_content` off, `disable_mailing_list_mode` and
 `enforce_second_factor_on_external_auth` on, `allowed_email_domains` empty (a list there
-would refuse the placeholder).
+would refuse the placeholder). Logins with Google, GitHub and the like stay off too: each
+sign-in there stores the address again.
 
 Hidden settings are not in the admin pages. Set them in the environment
 (`DISCOURSE_ALLOW_EMAIL_INVITES=false`, `DISCOURSE_ENABLE_SECONDARY_EMAILS=false`,
-`DISCOURSE_ENABLE_PASSKEYS=false`) or once
-with `rails runner 'SiteSetting.allow_email_invites = false'`.
+`DISCOURSE_ENABLE_PASSKEYS=false`) or once with
+`rails runner 'SiteSetting.allow_email_invites = false'`.
 
 Two help texts for people without notifications still say "Notifications will also be sent to
 your email". Remove that sentence under Admin > Site texts, in `js.user.no_notifications_body`
 and `js.user.no_notifications_page_body`. With `must_approve_users` on, also change
-`activation.approval_required`, which promises a mail after accepting an invite. The plugin itself
-replaces the two messages at sign-in, for an account that is not active and for one that is
-not approved. The page `/password-reset` still answers and speaks of a mail, but nothing links to it.
+`activation.approval_required`, which promises a mail after accepting an invite. The plugin
+itself replaces the two messages at sign-in, for an account that is not active and for one that
+is not approved. The page `/password-reset` still answers and speaks of a mail, but nothing
+links to it.
 
 The SMTP settings can be left out. Mail to a placeholder is dropped before Discourse
 looks for a mail server. Mail to a real address, for example the test mail an admin can
@@ -246,8 +249,8 @@ send, fails in the background and shows up in the log.
 
 ### The first admin
 
-On a new forum Discourse shows its installation page instead of the forum, so nobody can finish
-a sign-up. Switch that page off on the server:
+On a new forum Discourse shows its installation page instead of the forum, so nobody can
+finish a sign-up. Switch that page off on the server:
 
 ```bash
 rails runner 'SiteSetting.has_login_hint = false; SiteSetting.global_notice = ""'
@@ -259,8 +262,8 @@ Then sign in with the wallet, choose a username, and make the account of that wa
 rails runner 'User.joins(:user_associated_accounts).find_by!("provider_name = ? AND lower(provider_uid) = lower(?)", "siwe", "0x…").grant_admin!'
 ```
 
-It finds the account by its linked wallet and stops with an error if there is none. It works the same way
-on a forum that has lost all its admins.
+It finds the account by its linked wallet and stops with an error if there is none. The same
+command helps a forum that has lost all its admins.
 
 ### A lost wallet
 
@@ -270,15 +273,15 @@ the account away.
 
 1. The member signs in with the **new** wallet and picks any free name. This proves that the
    new wallet is theirs.
-2. On the admin page of the **old** account, use "Suspend". Do this first: a session that is still
-   open could otherwise link another wallet while you work.
-3. On the same page press "Show" next to "Associated Accounts" and use "Delete associated accounts",
-   then "Log out". The old wallet can no longer sign in, and open sessions end.
+2. On the admin page of the **old** account, use "Suspend". Do this first: a session that is
+   still open could otherwise link another wallet while you work.
+3. On the same page press "Show" next to "Associated Accounts" and use "Delete associated
+   accounts", then "Log out". The old wallet can no longer sign in, and open sessions end.
 4. On the admin page of the **new** account, use "Merge" with the old username as the target.
    Check the direction twice: the account whose page you are on is deleted.
-5. On the admin page of the **old** account, check that "Associated Accounts" shows the new wallet (or its
-   ENS name). If it does not, leave the account suspended and start again at step 1. If it does, use
-   "Unsuspend".
+5. On the admin page of the **old** account, check that "Associated Accounts" shows the new
+   wallet (or its ENS name). If it does, use "Unsuspend". If it does not, leave the account
+   suspended and start again at step 1.
 6. Ask the member to sign in with the new wallet. They must see the old account, with its posts
    and settings.
 
@@ -305,7 +308,7 @@ What it does:
 
 * Every account with a linked wallet gets its placeholder; secondary addresses are deleted.
 * It empties the mail logs, received mails, mail tokens and codes, address changes and the list
-  of blocked addresses (`screened_emails`), for the whole forum.
+  of blocked addresses (`screened_emails`), for the whole forum. Blocked wallets stay blocked.
 * It clears the address in the staff log, linked logins, DiscourseConnect records, invites,
   drafts, reviews, the search log, stored webhook calls and reports of illegal content. In text,
   "(removed)" takes the place of any address, whoever it belongs to. An open invite to an
@@ -329,7 +332,8 @@ For both, use "Anonymize" or "Delete" on the admin page of the account, then run
 Discourse writes the address into the staff log when it anonymizes.
 
 Members who never confirmed their address are listed as not active. An admin can activate them.
-Discourse deletes them after 14 days if they never posted, and the wallet can then sign up again.
+Discourse deletes them after 14 days if they never posted, and the wallet can then sign up
+again.
 
 What is left to do by hand, in this order:
 
@@ -355,9 +359,12 @@ What is left to do by hand, in this order:
 7. **Backups:** when you no longer need the way back, delete every backup of the database and
    the uploads made before this, also copies in other places, and make a new one.
 
-To go back for new members, turn `siwe_no_email` off, `enable_local_logins_via_email`,
+### Going back to email
+
+For new members, turn `siwe_no_email` off, `enable_local_logins_via_email`,
 `email_editable` and the SMTP settings on, and set `disable_emails` to `no`. Accounts with a
-placeholder go on working with their wallet and can then enter an address.
+placeholder go on working with their wallet and can then enter an address. Removed addresses
+come back only with a copy of the database.
 
 ## Groups follow badges
 
@@ -405,7 +412,7 @@ rake 'siwe:groups:report'               # the last full report
 
 ## Token-gated categories
 
-Groups that follow badge holders are described in [Groups follow badges](#configuration) (`siwe_group_badge_mapping`). Token-gated **categories** add the missing half: which groups can see which categories. It is configuration, applied by a rake task, never by a background job.
+Groups that follow badge holders are described in [Groups follow badges](#groups-follow-badges) (`siwe_group_badge_mapping`). Token-gated **categories** add the missing half: which groups can see which categories. It is configuration, applied by a rake task, never by a background job.
 
 Put the YAML in the `siwe_gating_config` site setting (it lives in the database, so the production layout is not in this public repo), or point `SIWE_GATING_FILE` at a file for one run.
 
@@ -556,7 +563,7 @@ with `LoadError: cannot load such file -- digest/keccak`. `-rtime` loads
 
 ### Discourse specs
 
-`spec/` holds the sign-in and wallet link specs. They run in a Discourse
+`spec/` holds the specs for sign-in, wallet links and accounts without email. They run in a Discourse
 checkout with this plugin in `plugins/`:
 
 ```bash
