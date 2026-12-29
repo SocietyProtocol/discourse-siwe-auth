@@ -13,6 +13,8 @@ export default {
     document.documentElement.classList.add("siwe-no-email");
 
     const js = I18n.translations[I18n.currentLocale()].js;
+    // English (UK) has no login texts of its own.
+    js.login ??= {};
     for (const key of ["awaiting_activation", "awaiting_approval"]) {
       js.login[key] = i18n(`discourse_siwe.no_email.${key}`);
     }
