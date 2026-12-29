@@ -10,13 +10,24 @@ module DiscourseSiwe
 
     module_function
 
+    def address(wallet)
+      "#{wallet.downcase}@#{DOMAIN}"
+    end
+
     # The address is easy to guess, so somebody may have entered it as their own
     # before. That account is somebody else's: the wallet gets another address.
     def placeholder(wallet)
-      wallet = wallet.downcase
-      address = "#{wallet}@#{DOMAIN}"
+      address = address(wallet)
       taken = UserEmail.where('lower(email) = :a OR lower(normalized_email) = :a', a: address).exists?
-      taken ? "#{wallet}-#{SecureRandom.hex(8)}@#{DOMAIN}" : address
+      taken ? address("#{wallet}-#{SecureRandom.hex(8)}") : address
+    end
+
+    # A real address stays: it is the member's, not the wallet's.
+    def replace_placeholder(user, wallet)
+      return unless user.email.end_with?("@#{DOMAIN}")
+
+      user.primary_email.skip_validate_email = true
+      user.primary_email.update!(email: placeholder(wallet))
     end
 
     def accounts_with_email

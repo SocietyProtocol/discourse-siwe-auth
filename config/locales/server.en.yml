@@ -27,3 +27,14 @@ en:
     siwe_badges_notify_on_grant: 'Notify members when a mirrored badge is granted. The first pass over each badge (its backfill) is always silent.'
     siwe_badges_app_url: 'Base URL of the Society app (for example https://app.societyprotocol.io), used for the link on each badge page. Leave blank for no link.'
     siwe_badges_disable_system: 'Keep Discourse''s built-in badges disabled: the hourly badge job disables any that are enabled (never deletes anything). Do nothing while the sync mode is log.'
+  discourse_siwe:
+    change_wallet:
+      invalid: 'This is not a wallet address. An address is 0x followed by 40 digits and letters from a to f.'
+      checksum: 'There is a typing error in this address: its capital and small letters do not fit together. Copy it again.'
+      zero: 'This is the zero address. Nobody has its key.'
+      same: 'This is already the wallet of this account.'
+      taken: 'This wallet belongs to %{username}. If that account is not needed, open its admin page and use "Delete associated accounts", or delete the account. Then save the address here again.'
+      busy: 'Somebody just signed in with this wallet or changed it. Try again.'
+      no_member: 'This account cannot have a wallet: it is a bot, a staged or an anonymous account.'
+      developer: 'The server still makes the old wallet an admin: its address is in DISCOURSE_DEVELOPER_EMAILS. Take it out there and restart the forum, then save again.'
+      unconfirmed_session: 'Confirm first that it is you: this is the account of an admin.'

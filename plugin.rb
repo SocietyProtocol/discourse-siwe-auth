@@ -167,6 +167,7 @@ class ::SiweAuthenticator < ::Auth::ManagedAuthenticator
   end
 
   def after_create_account(user, auth_result)
+    refuse_linked_wallet(user, auth_result)
     super
     extra = auth_result[:extra_data] || {}
     wallet = extra['wallet_address'] || extra[:wallet_address]
@@ -199,6 +200,14 @@ class ::SiweAuthenticator < ::Auth::ManagedAuthenticator
   end
 
   private
+
+  # An admin may have given the wallet to an account while the sign-up form was
+  # open. Discourse would move it; this error makes it answer "already taken".
+  def refuse_linked_wallet(user, auth_result)
+    uid = (auth_result[:extra_data] || {}).with_indifferent_access[:uid]
+    owner = UserAssociatedAccount.lock.find_by(provider_name: name, provider_uid: uid)&.user
+    raise ActiveRecord::RecordNotUnique, 'wallet already linked' if owner && owner != user
+  end
 
   # Discourse keeps this in the session, activates a new account whose address
   # counts as checked, and refuses any other address the browser sends.
@@ -270,7 +279,9 @@ after_initialize do
   load File.expand_path('../lib/discourse_siwe/badge_mirror.rb', __FILE__)
   load File.expand_path('../lib/discourse_siwe/badge_mirror_runner.rb', __FILE__)
   load File.expand_path('../lib/discourse_siwe/system_badges.rb', __FILE__)
+  load File.expand_path('../lib/discourse_siwe/wallet_change.rb', __FILE__)
   load File.expand_path('../app/controllers/discourse_siwe/auth_controller.rb', __FILE__)
+  load File.expand_path('../app/controllers/discourse_siwe/admin_wallet_controller.rb', __FILE__)
   load File.expand_path('../app/jobs/regular/refresh_siwe_identity.rb', __FILE__)
   load File.expand_path('../app/jobs/regular/sync_siwe_user_groups.rb', __FILE__)
   load File.expand_path('../app/jobs/scheduled/siwe_group_sync.rb', __FILE__)
@@ -290,9 +301,15 @@ after_initialize do
     scope&.user == object && DiscourseSiwe::MemberAddresses.linked?(object)
   end
 
+  add_to_serializer(:admin_detailed_user, :siwe_wallet, include_condition: -> { scope.is_admin? }) do
+    DiscourseSiwe::WalletChange.linked_wallet(object)
+  end
+
   Discourse::Application.routes.prepend do
     get  '/discourse-siwe/auth'           => 'discourse_siwe/auth#index'
     get  '/discourse-siwe/message'        => 'discourse_siwe/auth#message'
     post '/discourse-siwe/update-identity' => 'discourse_siwe/auth#update_identity'
+    put  '/discourse-siwe/admin/users/:user_id/wallet' => 'discourse_siwe/admin_wallet#update',
+         constraints: AdminConstraint.new
   end
 end
