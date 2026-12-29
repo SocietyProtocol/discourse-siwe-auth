@@ -12,6 +12,9 @@ en:
           wallet: 'Wallet'
           ens: 'ENS'
           society: 'Society Protocol'
+      no_email:
+        awaiting_activation: 'Your account is not active. Please ask an admin to activate it.'
+        awaiting_approval: 'A staff member has to approve your account first. You will not get a message about it, so please try again later.'
     login:
       siwe:
         name: 'SIWE'
