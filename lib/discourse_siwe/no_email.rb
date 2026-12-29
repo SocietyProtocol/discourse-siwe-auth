@@ -155,6 +155,8 @@ module DiscourseSiwe
 
     def address?(text)
       text.to_s.match?(Regexp.new(ADDRESS, Regexp::IGNORECASE))
+    rescue Regexp::TimeoutError
+      true # Discourse allows two seconds. Rather one too many than one that nobody hears of.
     end
 
     # Names only: a person has to decide about these.

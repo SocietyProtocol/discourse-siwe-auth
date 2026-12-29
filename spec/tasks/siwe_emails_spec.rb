@@ -250,6 +250,19 @@ RSpec.describe "siwe:emails:remove" do
     end
   end
 
+  # Discourse stops a pattern after two seconds.
+  it "does not stop at a background job that takes too long to search" do
+    retries = Sidekiq::RetrySet.new
+    slow = { "class" => "Jobs::EmitWebHookEvent", "jid" => "slow", "args" => [{ payload: "." * 40_000 }], "queue" => "default" }
+    retries.schedule(1.hour.from_now, slow)
+    output = run("false")
+    expect(member.reload.email).to eq(placeholder)
+    expect(output).to match(/still have work to do[^:]*: 1\n  Jobs::EmitWebHookEvent: 1/)
+    expect(output).to include("Not covered here")
+  ensure
+    retries.clear
+  end
+
   it "names settings with an address, without the address" do
     SiteSetting.contact_email = "contact@example.com"
     output = run("false")
