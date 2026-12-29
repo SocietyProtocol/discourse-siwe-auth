@@ -173,8 +173,10 @@ Discourse never sends a mail there.
   placeholder either: Discourse keeps it in the session and refuses a sign-up with any other
   address. If somebody entered the placeholder of a wallet before version 1.12, that wallet
   gets another one.
-* If staff delete an account and block its address, its wallet cannot sign up again. An admin
-  can undo this under Admin > Logs > Screened Emails.
+* If staff delete an account that has a placeholder and block its address, its wallet cannot
+  sign up again. An admin can undo this under Admin > Logs > Screened Emails. An account that
+  still has a real address is different: blocking that address does not stop the wallet, so
+  suspend such a member instead of deleting the account.
 * Nobody can remove their wallet in the preferences while nothing else opens the account.
   Without local logins an old password or a passkey does not open it. An admin can attach
   another wallet, see [A lost wallet](#a-lost-wallet).
@@ -655,6 +657,8 @@ mounts the wallet UI more than once or throws an uncaught error, and
 `ui/e2e/plugin-layout.spec.ts` fails when a controller or route lives in an
 `index.js` module (`controllers/siwe-auth/index.js` was built by Ember for
 both `siwe-auth` and `siwe-auth.index`, and the page mounted twice).
+`ui/e2e/no-email.spec.ts` runs the initializer for forums without email, also
+in a language that lacks the login texts.
 
 ```bash
 cd ui && npm ci --ignore-scripts && npx playwright install chromium
