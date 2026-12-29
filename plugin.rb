@@ -2,7 +2,7 @@
 
 # name: Web3 Outpost sign-in for Discourse
 # about: Sign in with Ethereum and display your web3 identity (wallet, ENS, or Society Protocol outpost) in Discourse. Forked and extended from signinwithethereum/discourse-siwe-auth by Society Protocol.
-# version: 1.10.0
+# version: 1.10.1
 # authors: Society Protocol
 # url: https://github.com/SocietyProtocol/discourse-siwe-auth
 
@@ -33,50 +33,42 @@ gem 'konstructor',   '1.0.2',  require: false
 gem 'scrypt',        '3.1.0',  require: false
 gem 'keccak',        '1.3.3',  require: false
 
-# rbsecp256k1 6.0.0 (and every published version since 5.0.0) declares a
-# spurious runtime dependency on `rubyzip ~> 2.3`. It only uses rubyzip in
-# its `extconf.rb` to unpack libsecp256k1's source archive at build time —
-# it has zero runtime use of rubyzip. But Discourse's main bundle activates
-# rubyzip 3.x at boot, so when Discourse's plugin DSL calls `spec.activate`
-# on rbsecp256k1, RubyGems raises Gem::ConflictError.
+# Two gems ask for a version of a gem that Discourse already loads in a newer
+# version, so activating them raises Gem::ConflictError:
+#   - rbsecp256k1 wants rubyzip ~> 2.3, Discourse has 3.x. It only unpacks the
+#     libsecp256k1 sources with it while it is being built, never at runtime.
+#   - eth wants openssl ~> 3.3, newer Discourse versions have 4.x. It uses openssl
+#     for encrypted key files and websockets. This plugin uses neither: it checks
+#     signatures (rbsecp256k1) and hashes (keccak).
 #
-# Workaround: pre-install rbsecp256k1 ourselves and strip the bogus rubyzip
-# line from the installed gemspec on disk. Discourse's plugin loader then
-# sees the gem already installed, loads the patched spec, and activates it
-# without conflict. Idempotent across rebuilds.
-RBSECP256K1_VERSION = '6.0.0'
-rbsecp_gems_dir = File.expand_path("../gems/#{RUBY_VERSION}", __FILE__)
-rbsecp_spec_file = "#{rbsecp_gems_dir}/specifications/rbsecp256k1-#{RBSECP256K1_VERSION}.gemspec"
+# Workaround: install the gem here and take that one line out of its installed
+# gemspec. The `gem` call below then finds it installed and activates it.
+# Safe to run again on every boot.
+def self.install_without_dependency(name, version, dependency)
+  gems_dir = File.expand_path("../gems/#{RUBY_VERSION}", __FILE__)
+  spec_file = "#{gems_dir}/specifications/#{name}-#{version}.gemspec"
 
-unless File.exist?(rbsecp_spec_file)
-  install_cmd = "gem install rbsecp256k1 -v #{RBSECP256K1_VERSION} " \
-                "-i #{rbsecp_gems_dir} --no-document " \
-                "--ignore-dependencies --no-user-install"
-  Bundler.with_unbundled_env { system(install_cmd) } ||
-    raise("rbsecp256k1 #{RBSECP256K1_VERSION} pre-install failed")
-end
+  unless File.exist?(spec_file)
+    install_cmd = "gem install #{name} -v #{version} -i #{gems_dir} " \
+                  "--no-document --ignore-dependencies --no-user-install"
+    Bundler.with_unbundled_env { system(install_cmd) } ||
+      raise("#{name} #{version} pre-install failed")
+  end
 
-# Precise pattern: only the exact add_runtime_dependency line for rubyzip.
-# Avoids accidentally stripping other lines if upstream changes formatting.
-rbsecp_rubyzip_dep_re =
-  /^\s*s\.add_runtime_dependency\(?\s*%q<rubyzip>.*?\)?\s*\n/
-rbsecp_spec_content = File.read(rbsecp_spec_file)
-if rbsecp_spec_content =~ rbsecp_rubyzip_dep_re
-  patched = rbsecp_spec_content.sub(rbsecp_rubyzip_dep_re, '')
-  # Atomic replace via tempfile + rename so a concurrent reader never sees a
-  # half-written gemspec.
-  tmp = "#{rbsecp_spec_file}.patching.#{Process.pid}"
-  File.write(tmp, patched)
-  File.rename(tmp, rbsecp_spec_file)
+  # Only the exact dependency line, so nothing else goes if the format changes.
+  line = /^\s*s\.add_(?:runtime_)?dependency\(?\s*%q<#{Regexp.escape(dependency)}>.*?\)?\s*\n/
+  spec = File.read(spec_file)
+  return unless spec.match?(line)
+
+  # Write and rename, so a concurrent reader never sees half a gemspec.
+  tmp = "#{spec_file}.patching.#{Process.pid}"
+  File.write(tmp, spec.sub(line, ''))
+  File.rename(tmp, spec_file)
   Gem::Specification.reset
-  Rails.logger.info(
-    "[discourse-siwe-auth] Stripped spurious rubyzip runtime dep from " \
-    "rbsecp256k1-#{RBSECP256K1_VERSION}.gemspec to avoid Gem::ConflictError " \
-    "with Discourse's bundled rubyzip."
-  ) if defined?(Rails) && Rails.respond_to?(:logger) && Rails.logger
 end
 
-gem 'rbsecp256k1', RBSECP256K1_VERSION, require: false
+install_without_dependency('rbsecp256k1', '6.0.0', 'rubyzip')
+gem 'rbsecp256k1', '6.0.0', require: false
 
 # eth >= 0.5.16 is the first version that explicitly depends on `base64`,
 # which Ruby 3.4 demoted from default-gem to bundled-gem. Its full transitive
@@ -88,6 +80,7 @@ gem 'h2c',           '0.2.1',  require: false
 gem 'bls12-381',     '0.3.1',  require: false
 gem 'http-2',        '1.1.3',  require: false
 gem 'httpx',         '1.7.6',  require: false
+install_without_dependency('eth', '0.5.17', 'openssl')
 gem 'eth',           '0.5.17', require: false
 gem 'siwe',          '1.1.2',  require: false
 

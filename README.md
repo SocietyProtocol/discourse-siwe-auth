@@ -227,7 +227,7 @@ Recent versions of Discourse ship Ruby 3.4 inside the official
 combination broke the install of upstream
 [`signinwithethereum/discourse-siwe-auth`](https://github.com/signinwithethereum/discourse-siwe-auth)
 (see issue [#2](https://github.com/signinwithethereum/discourse-siwe-auth/issues/2)).
-This fork fixes three distinct issues in `plugin.rb` so that `./launcher
+This fork fixes these issues in `plugin.rb` so that `./launcher
 rebuild app` completes cleanly. They are documented here so the changes
 make sense to anyone reading the diff.
 
