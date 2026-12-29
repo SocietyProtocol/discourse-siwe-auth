@@ -59,6 +59,7 @@
 .siwe-no-email {
   .signup-body .siwe .create-account-email,
   .invites-show .email-input,
+  .create-invite-modal [data-name="restrictTo"],
   .user-preferences .pref-email,
   .user-nav__preferences-emails,
   .user-main .secondary div:has(> dt.email),

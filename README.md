@@ -174,7 +174,7 @@ Discourse never sends a mail there.
   choice of a username: everybody would start as the first 20 characters of the
   wallet address.
 * The plugin hides what no setting hides: the address at sign-up, on the profile and
-  in the preferences, the Emails tab, and the banner "All outgoing email has been
+  in the preferences, the Emails tab, the address field of the invite dialog, and the banner "All outgoing email has been
   globally disabled". Admins still see the placeholder on the admin page of a member.
 
 ### Discourse settings that belong to it
@@ -191,6 +191,9 @@ Discourse never sends a mail there.
 | `invalidate_inactive_admin_email_after_days` | `0` | **Important.** Otherwise an admin who is away for a year loses the account and its wallet, and only a mail would bring it back. |
 | `allow_bulk_invite` | off | Invites from a list of addresses. |
 | `send_email_messages_allowed_groups` | empty | No private messages to addresses. |
+| `share_links` | without `email` | The share menu offers "Send via email". |
+| `gravatar_enabled` | off | Pictures by address, and the dialog shows the address. |
+| `automatically_download_gravatars` | off | Discourse would ask gravatar.com about every placeholder. |
 | `allow_email_invites` | off | Invite links only. Hidden setting, see below. |
 | `enable_secondary_emails` | off | Hidden setting, see below. |
 
@@ -204,6 +207,10 @@ would refuse the placeholder).
 Hidden settings are not in the admin pages. Set them in the environment
 (`DISCOURSE_ALLOW_EMAIL_INVITES=false`, `DISCOURSE_ENABLE_SECONDARY_EMAILS=false`) or once
 with `rails runner 'SiteSetting.allow_email_invites = false'`.
+
+Two help texts for people without notifications still say "Notifications will also be sent to
+your email". Remove that sentence under Admin > Site texts, in `js.user.no_notifications_body`
+and `js.user.no_notifications_page_body`.
 
 The SMTP settings can be left out. Mail to a placeholder is dropped before Discourse
 looks for a mail server. Mail to a real address, for example the test mail an admin can

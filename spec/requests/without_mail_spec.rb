@@ -20,6 +20,9 @@ RSpec.describe "A forum without email" do
     SiteSetting.disable_digest_emails = true
     SiteSetting.new_version_emails = false
     SiteSetting.invalidate_inactive_admin_email_after_days = 0
+    SiteSetting.share_links = "twitter|facebook"
+    SiteSetting.gravatar_enabled = false
+    SiteSetting.automatically_download_gravatars = false
     SiteSetting.allow_email_invites = false
     SiteSetting.allow_bulk_invite = false
     SiteSetting.enable_secondary_emails = false
