@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require 'siwe'
 module DiscourseSiwe
   class AuthController < ::ApplicationController
     skip_before_action :check_xhr, only: %i[index]
@@ -11,6 +10,8 @@ module DiscourseSiwe
     end
 
     def message
+      RateLimiter.new(nil, "siwe-message-#{request.remote_ip}", 30, 1.minute).performed!
+
       eth_account = params[:eth_account]
       chain_id = params[:chain_id]
 
@@ -18,19 +19,17 @@ module DiscourseSiwe
         return render json: { error: "Invalid Ethereum address" }, status: 400
       end
 
+      # The zero address is not a wallet.
+      if eth_account.match?(/\A0x0{40}\z/)
+        return render json: { error: "Invalid Ethereum address" }, status: 400
+      end
+
       unless chain_id.present? && chain_id.match?(/\A[1-9][0-9]*\z/)
         return render json: { error: "Invalid chain ID" }, status: 400
       end
 
-      now = Time.now.utc
-      domain = Discourse.base_url.delete_prefix("#{Discourse.base_protocol}://")
-      message = Siwe::Message.new(domain, eth_account, Discourse.base_url, "1", {
-        issued_at: now.iso8601,
-        expiration_time: (now + 300).iso8601,
-        statement: SiteSetting.siwe_statement,
-        nonce: Siwe::Util.generate_nonce,
-        chain_id: chain_id,
-      })
+      message = DiscourseSiwe::IssuedMessage.create(eth_account, chain_id)
+      # Ties the message to this browser; the message itself stays on the server.
       session[:nonce] = message.nonce
 
       render json: { message: message.prepare_message }
@@ -46,15 +45,19 @@ module DiscourseSiwe
         return render json: { error: 'Invalid identity type' }, status: 400
       end
 
-      cf = current_user.custom_fields
-      case preferred
-      when 'ens'
-        return render json: { error: 'No ENS name available' }, status: 400 if cf['ens_name'].blank?
-      when 'society'
-        return render json: { error: 'No Society identity available' }, status: 400 if cf['society_badge_id'].blank?
+      unless DiscourseSiwe::MemberAddresses.linked?(current_user)
+        return render json: { error: 'No wallet connected' }, status: 400
       end
 
-      cf['preferred_identity'] = preferred
+      identities = DiscourseSiwe::IdentityStore.web3_identities(current_user)
+      case preferred
+      when 'ens'
+        return render json: { error: 'No ENS name available' }, status: 400 if identities[:ens_name].blank?
+      when 'society'
+        return render json: { error: 'No Society identity available' }, status: 400 if identities[:society_badge_id].blank?
+      end
+
+      current_user.custom_fields['preferred_identity'] = preferred
       current_user.save_custom_fields
 
       DiscourseSiwe::DisplayNameApplier.apply(current_user)

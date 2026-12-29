@@ -22,6 +22,7 @@ module DiscourseSiwe
 
     # mode: 'log' | 'enforce'. user_ids: limit to these users (login job).
     def run(mode:, user_ids: nil, add_only: false, persist_state: true)
+      unlinked = add_only ? {} : drop_unlinked(mode)
       sync = BadgeGroupSync.new(
         mapping: mapping,
         users: eligible_users(user_ids),
@@ -33,10 +34,45 @@ module DiscourseSiwe
         floor: SiteSetting.siwe_group_sync_removal_floor,
         percent: SiteSetting.siwe_group_sync_removal_percent,
       )
-      result = sync.run(mode: mode, add_only: add_only, persist_state: persist_state)
+      result = sync.run(mode: mode, add_only: add_only, persist_state: persist_state).merge(unlinked: unlinked)
       store_report(result, user_ids)
       log("run finished: #{result[:status]}#{" (#{result[:error]})" if result[:error]}")
       result
+    end
+
+    # Members whose stored wallet is not the one linked now lose the groups
+    # they had through it. This is a fact from our own database, not a chain
+    # reading, so it needs no confirmation runs, and it works without the RPC.
+    # => { group => [usernames] }
+    def drop_unlinked(mode)
+      links = MemberAddresses.linked
+      stored = UserCustomField.where(name: 'wallet_address').where.not(value: [nil, '']).pluck(:user_id, :value).to_h
+      stale = stored.reject { |user_id, wallet| links[user_id] == wallet.downcase }.keys
+
+      User.real.where(id: stale, active: true, staged: false).each_with_object({}) do |user, dropped|
+        drop_access(user, mode: mode).each { |name| (dropped[name] ||= []) << user.username }
+        next unless mode == 'enforce' && links[user.id]
+
+        user.custom_fields['wallet_address'] = links[user.id]
+        user.save_custom_fields
+      end
+    end
+
+    # Takes one member out of the badge groups (log mode only says which).
+    def drop_access(user, mode: SiteSetting.siwe_group_sync_mode)
+      return [] unless %w[log enforce].include?(mode)
+      return [] if protected?(user)
+
+      groups = GroupStore.new(mode == 'enforce')
+      names = mapping.keys.select do |name|
+        groups.members(name)&.include?(user.id) && !groups.protected_members(name).include?(user.id)
+      end
+      names.each { |name| groups.remove(name, user.id) }
+    end
+
+    def protected?(user)
+      exempt = SiteSetting.siwe_group_sync_exempt_usernames.to_s.split('|').map { |n| n.strip.downcase }
+      user.admin || user.moderator || exempt.include?(user.username.downcase)
     end
 
     def last_report
@@ -61,20 +97,14 @@ module DiscourseSiwe
       scope = User.real.where(active: true, staged: false)
       scope = scope.where(id: user_ids) if user_ids
 
-      ids = scope.pluck(:id)
-      fields = Hash.new { |h, k| h[k] = {} }
-      UserCustomField.where(user_id: ids, name: 'wallet_address').each do |f|
-        fields[f.user_id][f.name] = f.value
-      end
-
-      exempt = SiteSetting.siwe_group_sync_exempt_usernames.to_s.split('|').map { |n| n.strip.downcase }.reject(&:empty?)
+      links = MemberAddresses.linked
 
       scope.select(:id, :username, :admin, :moderator).map do |user|
         {
           id: user.id,
           username: user.username,
-          addresses: MemberAddresses.addresses_for(fields[user.id]),
-          protected: user.admin || user.moderator || exempt.include?(user.username.downcase),
+          addresses: MemberAddresses.addresses_for('wallet_address' => links[user.id]),
+          protected: protected?(user),
         }
       end
     end

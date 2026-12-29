@@ -51,7 +51,7 @@ module DiscourseSiwe
       cf = user.custom_fields
       {
         wallet_address: cf['wallet_address'],
-        ens_name: cf['ens_name'],
+        ens_name: EnsResolver.normalised?(cf['ens_name']) ? cf['ens_name'] : nil,
         ens_avatar: cf['ens_avatar'],
         society_badge_id: cf['society_badge_id'],
         society_name: cf['society_name'],

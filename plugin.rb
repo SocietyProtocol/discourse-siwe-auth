@@ -115,11 +115,22 @@ class ::SiweAuthenticator < ::Auth::ManagedAuthenticator
     auth_token&.provider_uid || super
   end
 
+  # Disconnecting the wallet ends the group access it gave.
+  def revoke(user, skip_remote: false)
+    super.tap { DiscourseSiwe::GroupSyncRunner.drop_access(user) }
+  end
+
   def after_authenticate(auth_token, existing_account: nil)
+    previous_owner = UserAssociatedAccount.find_by(provider_name: name, provider_uid: auth_token&.uid)&.user
     result = super
 
     wallet = auth_token&.uid&.downcase
     return result unless wallet.present?
+
+    # The wallet moved to another account: access moves with it.
+    if previous_owner && previous_owner != result.user
+      DiscourseSiwe::GroupSyncRunner.drop_access(previous_owner)
+    end
 
     info = auth_token[:info] || {}
     ens_name   = info[:nickname].presence
@@ -128,11 +139,25 @@ class ::SiweAuthenticator < ::Auth::ManagedAuthenticator
 
     if result.user
       cf = result.user.custom_fields
-      cf['wallet_address'] ||= wallet
+      old_wallet = cf['wallet_address'].presence
+      old_ens_name = cf['ens_name'].presence
+      if old_wallet != wallet
+        DiscourseSiwe::GroupSyncRunner.drop_access(result.user) if old_wallet
+        DiscourseSiwe::IdentityStore::FIELDS.each { |field| cf[field] = nil }
+      elsif old_ens_name && !DiscourseSiwe::EnsResolver.normalised?(old_ens_name)
+        %w[ens_name ens_avatar preferred_identity].each { |field| cf[field] = nil }
+      end
+      cf['wallet_address'] = wallet
       cf['ens_name']   = ens_name   if ens_name
       cf['ens_avatar'] = ens_avatar if ens_avatar
       cf['preferred_identity'] ||= DiscourseSiwe::IdentityStore.default_preference(cf)
       result.user.save_custom_fields
+
+      # The display name came from an identity that is gone.
+      if old_ens_name && cf['ens_name'] != old_ens_name && result.user.name == old_ens_name
+        DiscourseSiwe::DisplayNameApplier.apply(result.user)
+        result.user.save
+      end
 
       if SiteSetting.siwe_society_enabled && DiscourseSiwe::IdentityStore.society_stale?(result.user)
         Jobs.enqueue(:refresh_siwe_identity, user_id: result.user.id)
@@ -220,6 +245,7 @@ end
 
 after_initialize do
   load File.expand_path('../lib/discourse_siwe/eth_rpc.rb', __FILE__)
+  load File.expand_path('../lib/discourse_siwe/issued_message.rb', __FILE__)
   load File.expand_path('../lib/discourse_siwe/ens_resolver.rb', __FILE__)
   load File.expand_path('../lib/discourse_siwe/identity_resolver.rb', __FILE__)
   load File.expand_path('../lib/discourse_siwe/identity_store.rb', __FILE__)
@@ -257,7 +283,7 @@ after_initialize do
   end
 
   add_to_serializer(:user, :include_web3_identities?) do
-    scope&.user == object
+    scope&.user == object && DiscourseSiwe::MemberAddresses.linked?(object)
   end
 
   Discourse::Application.routes.prepend do

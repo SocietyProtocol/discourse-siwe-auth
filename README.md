@@ -125,7 +125,7 @@ WalletConnect / Reown project ID. Without a project ID, only injected wallets
 | Setting | Description |
 | --- | --- |
 | **Discourse siwe enabled** | Enable or disable Sign-In with Ethereum authentication. |
-| **Siwe ethereum rpc url** | _Optional._ An Ethereum JSON-RPC endpoint used for ENS name/avatar resolution and EIP-1271 signature verification (required for smart contract wallets like SAFE). A dedicated provider (Alchemy, Infura) is recommended. Example: `https://mainnet.infura.io/v3/YOUR_KEY`. |
+| **Siwe ethereum rpc url** | _Optional, secret._ An Ethereum JSON-RPC endpoint used for ENS name/avatar resolution and EIP-1271 signature verification (required for smart contract wallets like SAFE). A dedicated provider (Alchemy, Infura) is recommended. Example: `https://mainnet.infura.io/v3/YOUR_KEY`. |
 | **Siwe project ID** | _Optional._ A WalletConnect / Reown project ID. Without it, only injected wallets (MetaMask, Safe, etc.) are available. To enable WalletConnect, create a free project ID at [dashboard.reown.com](https://dashboard.reown.com). |
 | **Siwe statement** | The human-readable statement shown in the SIWE message. Defaults to "Sign in with Ethereum". |
 | **Siwe society enabled** | Enable Society Protocol identity resolution and the display-identity toggle. |
@@ -163,7 +163,7 @@ lists `badge_id:group` pairs separated by `|` (for example
 `13:governors|14:vip|15:vip|16:vip`); a member holding any badge of a group
 belongs to it. Membership is read from the badges contract with
 `balanceOfBatch` (`siwe_society_badges_rpc_url`, `siwe_society_badges_contract`,
-`siwe_society_badges_chain_id`) over the member's `wallet_address`. Everything
+`siwe_society_badges_chain_id`) for the wallet linked to the account now. Everything
 ships **off** (`siwe_group_sync_mode` = `off`).
 
 * **Modes:** `off`, `log` (report what would change, change nothing) and
@@ -177,8 +177,13 @@ ships **off** (`siwe_group_sync_mode` = `off`).
   group)` removals in one run removes nobody from that group. A member whose
   balance could not be read is never removed, and a wrong chain, wrong
   contract or RPC error stops the run before anything changes.
+* **A wallet that is disconnected, replaced or moved to another account** takes
+  its groups with it at once, without confirmations or the limit above. The
+  scheduled job does the same for accounts whose stored `wallet_address` is not
+  the linked wallet; `siwe:groups:sync[log]` lists them first. Staff, group
+  owners and exempt members stay.
 * **Triggers:** a scheduled job (`Jobs::SiweGroupSync`, every 30 minutes) does
-  the full reconcile and is the only place removals happen; a per-login job
+  the full reconcile and is the only place missing badges remove anyone; a per-login job
   (`Jobs::SyncSiweUserGroups`) is add-only.
 
 ```bash
@@ -339,6 +344,15 @@ itself still uses the real gem in Discourse); without it a bare Ruby stops
 with `LoadError: cannot load such file -- digest/keccak`. `-rtime` loads
 `Time.iso8601` for older Rubies.
 
+### Discourse specs
+
+`spec/` holds the sign-in and wallet link specs. They run in a Discourse
+checkout with this plugin in `plugins/`:
+
+```bash
+LOAD_PLUGINS=1 bin/rspec plugins/discourse-siwe-auth/spec
+```
+
 ### Integration tests (require an Ethereum RPC endpoint)
 
 ```bash
@@ -441,15 +455,23 @@ When a user clicks the Ethereum login button, the plugin opens a dedicated
 authentication page. The user connects their wallet, signs a SIWE message,
 and is authenticated via the OmniAuth strategy on the server side.
 
+The server keeps each message it hands out for five minutes and accepts only
+that exact text, once, from the browser that asked for it. A contract wallet is
+checked through `siwe_ethereum_rpc_url`, and only when the message names the
+chain that RPC serves; ordinary wallets can sign in from any chain. Messages
+and sign-ins are limited to 30 a minute per IP address each.
+
 ### Sign-up path
 
 For a brand-new account, the plugin resolves available identities and stores
 them in user custom fields:
 
-- `wallet_address` — the verified Ethereum address.
+- `wallet_address` — the last verified Ethereum address. It is only a note:
+  which wallet an account has now is Discourse's associated account.
 - `ens_name` / `ens_avatar` — resolved server-side if an RPC URL is configured.
   The ENS name is suggested as the default username; the ENS avatar is fetched
-  from the ENS metadata service.
+  from the ENS metadata service. Only names made of `a-z`, `0-9`, hyphens and
+  leading underscores are used; for any other name the address is shown.
 - `society_badge_id` / `society_name` / `society_avatar` / `society_bio` —
   resolved from Society Protocol using the configured subgraph (default) or
   direct RPC fallback.
@@ -527,7 +549,7 @@ Everything ships **off** (`siwe_badges_sync_mode` = `off`).
   "clear".
 * **Holdings source:** the badges contract, via `balanceOfBatch`
   (`siwe_society_badges_rpc_url`, `siwe_society_badges_contract`,
-  `siwe_society_badges_chain_id`), over the member's `wallet_address`, and only
+  `siwe_society_badges_chain_id`), for the wallet linked to the account, and only
   for mirrored badge ids. The subgraph's holder set is never
   used to decide who holds a badge. A balance that could not be read is
   "unknown" and never revokes.
@@ -662,7 +684,8 @@ Grants and revokes are written to the staff action log as `siwe_badge_sync`.
 * Badge images are fetched once per source URL (at most 25 per run, so the
   first import of a large catalog takes a few runs). A failed fetch keeps the
   old image and is retried.
-* Badges are read on the member's signed-in `wallet_address` only.
+* Badges are read on the wallet linked to the account only. A member without a
+  linked wallet keeps the badges mirrored before.
 * The on-chain holder count is not shown: the `Badges` operation does not
   select `holdersCount`.
 
