@@ -220,7 +220,7 @@ with `rails runner 'SiteSetting.allow_email_invites = false'`.
 Two help texts for people without notifications still say "Notifications will also be sent to
 your email". Remove that sentence under Admin > Site texts, in `js.user.no_notifications_body`
 and `js.user.no_notifications_page_body`. With `must_approve_users` on, also change
-`activation.approval_required`, which promises a mail after the sign-up. The plugin itself
+`activation.approval_required`, which promises a mail after accepting an invite. The plugin itself
 replaces the two messages at sign-in, for an account that is not active and for one that is
 not approved. The page `/password-reset` still answers and speaks of a mail, but nothing links to it.
 
