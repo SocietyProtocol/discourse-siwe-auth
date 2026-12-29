@@ -27,3 +27,5 @@ en:
     siwe_badges_notify_on_grant: 'Notify members when a mirrored badge is granted. The first pass over each badge (its backfill) is always silent.'
     siwe_badges_app_url: 'Base URL of the Society app (for example https://app.societyprotocol.io), used for the link on each badge page. Leave blank for no link.'
     siwe_badges_disable_system: 'Keep Discourse''s built-in badges disabled: the hourly badge job disables any that are enabled (never deletes anything). Do nothing while the sync mode is log.'
+  siwe:
+    only_way_in: 'This wallet is the only way to sign in to this account, so it cannot be removed. Ask an admin if you want to use another wallet.'

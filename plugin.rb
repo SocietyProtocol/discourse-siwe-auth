@@ -114,6 +114,18 @@ class ::SiweAuthenticator < ::Auth::ManagedAuthenticator
     super.tap { end_access(user, wallet) }
   end
 
+  # Discourse counts any password, passkey or other linked login. Here only those
+  # count that the login page takes: without local logins it takes no password and
+  # no passkey.
+  def only_way_in?(user)
+    return false if description_for_user(user).blank?
+    others = Discourse.enabled_authenticators.reject { |a| a.name == name }
+    return false if others.any? { |a| a.description_for_user(user).present? }
+    return true unless SiteSetting.enable_local_logins
+
+    !user.has_password? && !(SiteSetting.enable_passkeys && user.passkey_credential_ids.present?)
+  end
+
   def after_authenticate(auth_token, existing_account: nil)
     previous_owner = UserAssociatedAccount.find_by(provider_name: name, provider_uid: auth_token&.uid)&.user
     result = super
@@ -255,6 +267,7 @@ after_initialize do
   load File.expand_path('../lib/discourse_siwe/display_name_applier.rb', __FILE__)
   load File.expand_path('../lib/discourse_siwe/member_addresses.rb', __FILE__)
   load File.expand_path('../lib/discourse_siwe/no_email.rb', __FILE__)
+  load File.expand_path('../lib/discourse_siwe/keep_only_wallet.rb', __FILE__)
   load File.expand_path('../lib/discourse_siwe/badge_group_mapping.rb', __FILE__)
   load File.expand_path('../lib/discourse_siwe/badge_ownership.rb', __FILE__)
   load File.expand_path('../lib/discourse_siwe/group_sync_planner.rb', __FILE__)
@@ -279,6 +292,13 @@ after_initialize do
 
   DiscourseSiwe::IdentityStore::FIELDS.each do |field|
     User.register_custom_field_type(field, :string)
+  end
+
+  reloadable_patch do
+    UserEmail.attr_accessor :from_wallet
+    EmailValidator.prepend DiscourseSiwe::NoEmail::RefuseEntered
+    UserAuthenticator.prepend DiscourseSiwe::NoEmail::AcceptFromWallet
+    UsersController.prepend DiscourseSiwe::KeepOnlyWallet
   end
 
   # Expose web3 identities only to the owning user.

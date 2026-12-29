@@ -26,9 +26,10 @@ RSpec.describe "A forum without email" do
     SiteSetting.allow_email_invites = false
     SiteSetting.allow_bulk_invite = false
     SiteSetting.enable_secondary_emails = false
+    SiteSetting.enable_passkeys = false
     SiteSetting.send_email_messages_allowed_groups = ""
 
-    [admin, member].each { |user| user.update!(email: "#{user.username.downcase}@wallet.invalid") }
+    [admin, member].each { |user| user.primary_email.update_columns(email: "#{user.username.downcase}@wallet.invalid") }
     link(admin, key)
     Jobs.run_immediately!
     # A mail that Discourse tries to send fails the example, as it does without SMTP.
@@ -178,7 +179,8 @@ RSpec.describe "A forum without email" do
 
     SiteSetting.must_approve_users = true
     %i[approve_user delete_user].each do |action|
-      waiting = Fabricate(:user, approved: false, email: "#{action}@wallet.invalid")
+      waiting = Fabricate(:user, approved: false)
+      waiting.primary_email.update_columns(email: "#{action}@wallet.invalid")
       entry = ReviewableUser.needs_review!(target: waiting, created_by: Discourse.system_user, reviewable_by_moderator: true)
       result = entry.perform(admin, action, send_email: true)
       expect(result.success?).to eq(true)

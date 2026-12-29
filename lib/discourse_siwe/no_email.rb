@@ -8,10 +8,30 @@ module DiscourseSiwe
     DOMAIN = 'wallet.invalid'
     REMOVED = '(removed)'
 
+    # A person who could enter such an address would hold the one of somebody
+    # else's wallet, so only a sign-in with the wallet may store it.
+    module RefuseEntered
+      def validate_each(record, attribute, value)
+        super
+        return unless value.to_s.strip.downcase.end_with?("@#{DOMAIN}")
+        return if record.is_a?(UserEmail) && record.from_wallet
+
+        record.errors.add(attribute, I18n.t('user.email.not_allowed'))
+      end
+    end
+
+    # A sign-up in Discourse, where the session names the wallet that signed.
+    module AcceptFromWallet
+      def start
+        super
+        @user.primary_email.from_wallet = true if authenticated? && @auth_result.authenticator_name == 'siwe'
+      end
+    end
+
     module_function
 
-    # The address is easy to guess, so somebody may have entered it as their own
-    # before. That account is somebody else's: the wallet gets another address.
+    # Somebody may have entered the address as their own before this plugin refused
+    # it. That account is somebody else's: the wallet gets another address.
     def placeholder(wallet)
       wallet = wallet.downcase
       address = "#{wallet}@#{DOMAIN}"

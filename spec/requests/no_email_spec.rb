@@ -38,8 +38,22 @@ RSpec.describe "Accounts without an email address" do
     response.parsed_body
   end
 
+  # A signed-in member proves a wallet; opening the returned link connects it.
+  def prepare_connecting(key)
+    post "/auth/siwe", params: { reconnect: true }
+    sign_in_with(key)
+    expect(response.location).to include("/associate/")
+    URI(response.location).path
+  end
+
   def linked_user
     UserAssociatedAccount.find_by(provider_name: "siwe", provider_uid: address)&.user
+  end
+
+  # As accounts from before this plugin version may have it: today nobody can enter it.
+  def entered_before(user, email)
+    user.primary_email.update_columns(email: email, normalized_email: UserEmail.normalize(email))
+    user
   end
 
   it "is off by default" do
@@ -95,7 +109,68 @@ RSpec.describe "Accounts without an email address" do
     expect(response.status).to eq(403)
   end
 
-  # The address is public, so somebody may have typed it before.
+  # Else a stranger could hold the address of somebody else's wallet.
+  describe "a placeholder that a person enters" do
+    before do
+      SiteSetting.siwe_no_email = false
+      SiteSetting.enable_local_logins = true
+      SiteSetting.hide_email_address_taken = false
+    end
+
+    ["%s@wallet.invalid", " %s+1@Wallet.INVALID "].each do |form|
+      it "is refused at sign-up: #{form.inspect}" do
+        result = register(email: format(form, wallet), username: "stranger", password: SecureRandom.hex)
+        expect(result).to include("success" => false)
+        expect(result["errors"]["email"]).to eq([I18n.t("user.email.not_allowed")])
+        expect(User.exists?(username: "stranger")).to eq(false)
+      end
+    end
+
+    it "is refused at sign-up with another wallet" do
+      sign_in_with(Eth::Key.new)
+      expect(register(email: placeholder, username: "stranger")).to include("success" => false)
+
+      SiteSetting.siwe_no_email = true
+      sign_in_with(Eth::Key.new)
+      expect(register(email: placeholder, username: "stranger")).to include("success" => false)
+      expect(User.exists?(username: "stranger")).to eq(false)
+    end
+
+    it "is refused with an invite link" do
+      SiteSetting.enable_local_logins_via_email = false
+      invite = Fabricate(:invite, email: nil, emailed_status: Invite.emailed_status_types[:not_required])
+      put "/invites/show/#{invite.invite_key}.json",
+          params: {
+            email: placeholder,
+            username: "stranger",
+            password: SecureRandom.hex,
+          }
+      expect(response.status).to eq(412)
+      expect(User.exists?(username: "stranger")).to eq(false)
+    end
+
+    it "is refused as a new address of an account and in an invite" do
+      admin = Fabricate(:admin)
+      sign_in(admin)
+      put "/u/#{admin.username}/preferences/email.json", params: { email: placeholder }
+      expect(response.status).to eq(422)
+      expect(EmailChangeRequest.count).to eq(0)
+
+      post "/invites.json", params: { email: placeholder }
+      expect(response.status).to eq(422)
+      expect(Invite.count).to eq(0)
+    end
+
+    it "is refused to an admin who creates an account" do
+      key = Fabricate(:api_key, user: Fabricate(:admin))
+      post "/u.json",
+           params: { email: placeholder, username: "stranger", password: SecureRandom.hex, active: true },
+           headers: { HTTP_API_KEY: key.key }
+      expect(response.parsed_body).to include("success" => false)
+    end
+  end
+
+  # Earlier versions let people enter it.
   describe "when an account already has the placeholder of the wallet" do
     def expect_a_new_account(other)
       data = sign_in_with(key)
@@ -108,29 +183,32 @@ RSpec.describe "Accounts without an email address" do
     end
 
     it "leaves an active account alone" do
-      expect_a_new_account(Fabricate(:user, email: placeholder))
+      expect_a_new_account(entered_before(Fabricate(:user), placeholder))
     end
 
     it "leaves an account that was never activated alone" do
-      other = Fabricate(:user, email: placeholder, active: false)
+      other = entered_before(Fabricate(:user, active: false), placeholder)
       expect_a_new_account(other)
       expect(other.reload.active).to eq(false)
     end
 
     it "leaves a staged account alone" do
-      other = Fabricate(:user, email: placeholder, staged: true)
+      other = entered_before(Fabricate(:user, staged: true), placeholder)
       expect_a_new_account(other)
       expect(other.reload.staged).to eq(true)
     end
 
     it "leaves an account alone that has it as a second address" do
       other = Fabricate(:user)
-      Fabricate(:secondary_email, user: other, email: placeholder)
+      Fabricate(:secondary_email, user: other).update_columns(
+        email: placeholder,
+        normalized_email: placeholder,
+      )
       expect_a_new_account(other)
     end
 
     it "is not blocked by an alias of it" do
-      expect_a_new_account(Fabricate(:user, email: "#{wallet}+1@wallet.invalid"))
+      expect_a_new_account(entered_before(Fabricate(:user), "#{wallet}+1@wallet.invalid"))
     end
 
     it "makes a new account for a wallet whose old account was cut off" do
@@ -164,7 +242,7 @@ RSpec.describe "Accounts without an email address" do
     end
 
     it "is not activated again after staff deactivated it" do
-      user.update!(email: placeholder)
+      entered_before(user, placeholder)
       user.deactivate(Fabricate(:admin))
       expect(sign_in_with(key)).to include("authenticated" => false, "awaiting_activation" => true)
       expect(user.reload.active).to eq(false)
@@ -183,11 +261,24 @@ RSpec.describe "Accounts without an email address" do
     expect(linked_user).to eq(nil)
   end
 
-  it "makes the wallet of a configured developer address an admin" do
-    Rails.configuration.stubs(:developer_emails).returns([placeholder])
-    data = sign_in_with(key)
-    register(email: data["email"], username: "first_admin")
-    expect(linked_user.admin).to eq(true)
+  describe "the README command for the first admin" do
+    let(:command) do
+      File.read(File.expand_path("../../README.md", __dir__))[/rails runner '(User\.joins.*)'$/, 1].sub("0x…", wallet)
+    end
+
+    it "makes the owner of the wallet an admin, not somebody who holds its placeholder" do
+      stranger = entered_before(Fabricate(:user), placeholder)
+      register(email: sign_in_with(key)["email"], username: "first_admin")
+
+      eval(command) # rubocop:disable Security/Eval
+      expect(linked_user).to have_attributes(username: "first_admin", admin: true)
+      expect(stranger.reload.admin).to eq(false)
+    end
+
+    it "fails for a wallet that has no account" do
+      sign_in_with(key)
+      expect { eval(command) }.to raise_error(ActiveRecord::RecordNotFound) # rubocop:disable Security/Eval
+    end
   end
 
   it "lets a new person accept an invite link" do
@@ -223,7 +314,16 @@ RSpec.describe "Accounts without an email address" do
       )
     end
 
-    it "is attached by an admin: remove the old login, then merge the new account" do
+    def suspend(user)
+      put "/admin/users/#{user.id}/suspend.json",
+          params: {
+            suspend_until: 1.day.from_now,
+            reason: "lost wallet",
+          }
+      expect(response.status).to eq(200)
+    end
+
+    it "is attached by an admin with the steps of the README" do
       post_by_member = Fabricate(:post, user: member)
       # The member shows control of the new wallet by signing in with it.
       data = sign_in_with(key)
@@ -231,11 +331,19 @@ RSpec.describe "Accounts without an email address" do
       temporary = linked_user
 
       sign_in(admin)
+      suspend(member)
       put "/admin/users/#{member.id}/delete_associated_accounts.json"
       expect(response.status).to eq(200)
       post "/admin/users/#{member.id}/log_out.json"
       expect(response.status).to eq(200)
       post "/admin/users/#{temporary.id}/merge.json", params: { target_username: member.username }
+      expect(response.status).to eq(200)
+
+      get "/u/#{member.username}/emails.json"
+      expect(response.parsed_body["associated_accounts"]).to eq(
+        [{ "name" => "siwe", "description" => address }],
+      )
+      put "/admin/users/#{member.id}/unsuspend.json"
       expect(response.status).to eq(200)
 
       expect(linked_user).to eq(member)
@@ -251,6 +359,17 @@ RSpec.describe "Accounts without an email address" do
       expect(sign_in_with(old_key)).not_to have_key("authenticated")
     end
 
+    it "keeps an open session from linking another wallet, because the account is suspended first" do
+      sign_in(member)
+      link = prepare_connecting(Eth::Key.new)
+
+      member.update!(suspended_at: Time.zone.now, suspended_till: 1.day.from_now)
+      member.user_associated_accounts.destroy_all
+      post "#{link}.json"
+      expect(response.status).to eq(403)
+      expect(member.user_associated_accounts.reload).to be_empty
+    end
+
     it "is refused to a moderator" do
       sign_in(Fabricate(:moderator))
       put "/admin/users/#{member.id}/delete_associated_accounts.json"
@@ -261,6 +380,72 @@ RSpec.describe "Accounts without an email address" do
            }
       expect(response.status).to eq(403)
       expect(member.user_associated_accounts.count).to eq(1)
+    end
+  end
+
+  describe "removing the wallet in the preferences" do
+    fab!(:user)
+
+    before do
+      user.user_password&.destroy!
+      user.reload
+      UserAssociatedAccount.create!(provider_name: "siwe", provider_uid: address, user: user)
+    end
+
+    def remove_wallet(by: user)
+      sign_in(by)
+      post "/u/#{user.username}/preferences/revoke-account.json", params: { provider_name: "siwe" }
+      expect(response.status).to eq(200)
+      expect(response.parsed_body["message"]).to eq(I18n.t("siwe.only_way_in")) if response.parsed_body["success"] == false
+      user.user_associated_accounts.reload.empty?
+    end
+
+    def add_password = user.update!(password: SecureRandom.hex)
+    def add_passkey = Fabricate(:passkey_with_random_credential, user: user)
+
+    it "is refused while nothing else opens the account" do
+      expect(remove_wallet).to eq(false)
+      add_password
+      add_passkey
+      # Without local logins, no page takes a password or a passkey.
+      expect(remove_wallet).to eq(false)
+      expect(remove_wallet(by: Fabricate(:admin))).to eq(false)
+      SiteSetting.siwe_no_email = false
+      expect(remove_wallet).to eq(false)
+    end
+
+    it "works with a password and local logins" do
+      SiteSetting.enable_local_logins = true
+      expect(remove_wallet).to eq(false)
+      add_password
+      expect(remove_wallet).to eq(true)
+    end
+
+    it "works with a passkey only while passkeys are on" do
+      SiteSetting.enable_local_logins = true
+      SiteSetting.enable_passkeys = false
+      add_passkey
+      expect(remove_wallet).to eq(false)
+      SiteSetting.enable_passkeys = true
+      expect(remove_wallet).to eq(true)
+    end
+
+    it "works with another login that is switched on" do
+      UserAssociatedAccount.create!(provider_name: "google_oauth2", provider_uid: "1", user: user, info: { name: "x" })
+      expect(remove_wallet).to eq(false)
+      SiteSetting.google_oauth2_client_id = "id"
+      SiteSetting.google_oauth2_client_secret = "secret"
+      SiteSetting.enable_google_oauth2_logins = true
+      remove_wallet
+      expect(user.user_associated_accounts.pluck(:provider_name)).to eq(["google_oauth2"])
+    end
+
+    it "does not stop a member from replacing the wallet" do
+      sign_in(user)
+      new_key = Eth::Key.new
+      post "#{prepare_connecting(new_key)}.json"
+      expect(response.status).to eq(200)
+      expect(user.user_associated_accounts.reload.pluck(:provider_uid)).to eq([new_key.address.to_s])
     end
   end
 end

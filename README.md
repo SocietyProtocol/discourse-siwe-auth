@@ -166,8 +166,15 @@ the wallet: `0x…@wallet.invalid`. Domains under `.invalid` do not exist, and
 Discourse never sends a mail there.
 
 * The placeholder is only given to **new** accounts. An existing account is found by
-  its linked wallet alone, never by an address. If somebody entered the placeholder
-  of your wallet as their own address before, you get another one.
+  its linked wallet alone, never by an address.
+* Nobody can enter an address `@wallet.invalid`, whether `siwe_no_email` is on or off: not at
+  sign-up, in the preferences, in an invite, or through the API. If somebody entered the
+  placeholder of your wallet before version 1.12, you get another one.
+* If staff delete an account and block its address, its wallet cannot sign up again. An admin
+  can undo this under Admin > Logs > Screened Emails.
+* Nobody can remove their wallet in the preferences while nothing else opens the account.
+  Without local logins an old password or a passkey does not open it. Another wallet can
+  still take its place.
 * The browser cannot change it: Discourse keeps it in the session and refuses a
   sign-up with any other address.
 * `auth_skip_create_confirm` stays off. It would skip the form, and with it the
@@ -184,6 +191,7 @@ Discourse never sends a mail there.
 | `siwe_no_email` | on | |
 | `enable_local_logins` | off | No password sign-up or login, which would ask for an address. |
 | `enable_local_logins_via_email` | off | No login by mailed link or code. |
+| `enable_passkeys` | off | Without local logins no page takes a passkey. Hidden setting, see below. |
 | `email_editable` | off | Nobody can enter an address later. |
 | `disable_emails` | `yes` | Discourse prepares no notification mails. |
 | `disable_digest_emails` | on | No summaries. |
@@ -205,12 +213,16 @@ Keep these at their defaults: `reply_by_email_enabled`, `email_in`,
 would refuse the placeholder).
 
 Hidden settings are not in the admin pages. Set them in the environment
-(`DISCOURSE_ALLOW_EMAIL_INVITES=false`, `DISCOURSE_ENABLE_SECONDARY_EMAILS=false`) or once
+(`DISCOURSE_ALLOW_EMAIL_INVITES=false`, `DISCOURSE_ENABLE_SECONDARY_EMAILS=false`,
+`DISCOURSE_ENABLE_PASSKEYS=false`) or once
 with `rails runner 'SiteSetting.allow_email_invites = false'`.
 
 Two help texts for people without notifications still say "Notifications will also be sent to
 your email". Remove that sentence under Admin > Site texts, in `js.user.no_notifications_body`
-and `js.user.no_notifications_page_body`.
+and `js.user.no_notifications_page_body`. With `must_approve_users` on, also change
+`activation.approval_required`, which promises a mail after the sign-up. The plugin itself
+replaces the two messages at sign-in, for an account that is not active and for one that is
+not approved. The page `/password-reset` still answers and speaks of a mail, but nothing links to it.
 
 The SMTP settings can be left out. Mail to a placeholder is dropped before Discourse
 looks for a mail server. Mail to a real address, for example the test mail an admin can
@@ -225,10 +237,29 @@ send, fails in the background and shows up in the log.
 | Downloading a backup | The button only sends a link by mail. Copy the file on the server (`public/backups/default`), or make the link there: `rails runner 'puts EmailBackupToken.set(User.find_by_username("NAME").id)'`, then open `/admin/backups/FILE?token=TOKEN` signed in as that admin, within a day. |
 | `/u/admin-login` | The page answers, but its mail never comes. With access to the server: `rails runner 'u = User.find_by_username("NAME"); puts "#{Discourse.base_url}/session/email-login/#{u.email_tokens.create!(email: u.email, scope: EmailToken.scopes[:email_login]).token}"'` prints a link that signs this admin in once. Treat it like a password. |
 | Admins who are away for long | Kept, with the setting above. |
-| `DISCOURSE_DEVELOPER_EMAILS` | Takes placeholders (lowercase): `0x…@wallet.invalid` makes the account of that wallet an admin when it signs in. |
+| The first admin, `DISCOURSE_DEVELOPER_EMAILS` | On the server, see [The first admin](#the-first-admin). Never put a placeholder in `DISCOURSE_DEVELOPER_EMAILS`: it would make whoever holds that address an admin, and that need not be the owner of the wallet. |
+| Activating an account | Use "Activate Account" on the admin page of the member. "Send Activation Email" says it worked, but no mail arrives. |
 | Invites | By link, no longer by mail. |
 | Deleting an account, data export, flags, reviews, approval, suspension | Work. Members get a message in the forum where there is one; a rejected or suspended person gets no mail, so tell them another way. |
 | Notifications | In the forum and as browser notifications. No mails and no summaries. |
+
+### The first admin
+
+On a new forum Discourse shows its installation page instead of the forum, so nobody can finish
+a sign-up. Switch that page off on the server:
+
+```bash
+rails runner 'SiteSetting.has_login_hint = false; SiteSetting.global_notice = ""'
+```
+
+Then sign in with the wallet, choose a username, and make the account of that wallet an admin:
+
+```bash
+rails runner 'User.joins(:user_associated_accounts).find_by!("provider_name = ? AND lower(provider_uid) = lower(?)", "siwe", "0x…").grant_admin!'
+```
+
+It finds the account by its linked wallet and stops with an error if there is none. It works the same way
+on a forum that has lost all its admins.
 
 ### A lost wallet
 
@@ -238,12 +269,18 @@ the account away.
 
 1. The member signs in with the **new** wallet and picks any free name. This proves that the
    new wallet is theirs.
-2. On the admin page of the **old** account, use "Delete associated accounts", then "Log out". The
-   old wallet can no longer sign in, and sessions that are still open end.
-3. On the admin page of the **new** account, use "Merge" with the old username as the target.
+2. On the admin page of the **old** account, use "Suspend". Do this first: a session that is still
+   open could otherwise link another wallet while you work.
+3. On the same page press "Show" next to "Associated Accounts" and use "Delete associated accounts",
+   then "Log out". The old wallet can no longer sign in, and open sessions end.
+4. On the admin page of the **new** account, use "Merge" with the old username as the target.
    Check the direction twice: the account whose page you are on is deleted.
+5. On the admin page of the **old** account, check that "Associated Accounts" shows the new wallet (or its
+   ENS name). If it does not, leave the account suspended and start again at step 1. If it does, use
+   "Unsuspend".
+6. Ask the member to sign in with the new wallet. They must see the old account, with its posts
+   and settings.
 
-The member signs in with the new wallet and has the old account, with posts and settings.
 Groups that came from badges on the old wallet end with the next group sync. If the old
 wallet was stolen, also look for app access you do not know in the member's Preferences >
 Security, and for a second factor on the admin page: the thief may have added them.
