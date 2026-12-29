@@ -54,3 +54,15 @@
     object-fit: cover;
   }
 }
+
+// Accounts without email: what no Discourse setting hides.
+.siwe-no-email {
+  .signup-body .siwe .create-account-email,
+  .invites-show .email-input,
+  .user-preferences .pref-email,
+  .user-nav__preferences-emails,
+  .user-main .secondary div:has(> dt.email),
+  #global-notice-alert-emails-disabled {
+    display: none;
+  }
+}

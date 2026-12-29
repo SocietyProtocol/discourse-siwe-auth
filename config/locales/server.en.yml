@@ -1,6 +1,7 @@
 en:
   site_settings:
     discourse_siwe_enabled: 'Enable Sign In With Ethereum authentication'
+    siwe_no_email: 'Accounts without an email address: a new member signs in with a wallet and is never asked for one. Read "Accounts without email" in the README first: several Discourse settings belong to it.'
     siwe_project_id: 'Project ID for Web3Modal'
     siwe_ethereum_rpc_url: 'Ethereum RPC URL — required for ENS name/avatar resolution and EIP-1271 smart contract wallet verification (e.g. SAFE). A dedicated endpoint (Alchemy, Infura) is recommended.'
     siwe_statement: 'Statement that will be displayed in the SIWE message'

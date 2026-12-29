@@ -2,7 +2,7 @@
 
 # name: Web3 Outpost sign-in for Discourse
 # about: Sign in with Ethereum and display your web3 identity (wallet, ENS, or Society Protocol outpost) in Discourse. Forked and extended from signinwithethereum/discourse-siwe-auth by Society Protocol.
-# version: 1.11.0
+# version: 1.12.0
 # authors: Society Protocol
 # url: https://github.com/SocietyProtocol/discourse-siwe-auth
 
@@ -160,6 +160,7 @@ class ::SiweAuthenticator < ::Auth::ManagedAuthenticator
       )
       result.name       = ens_name   if ens_name
       result.avatar_url = ens_avatar if ens_avatar
+      skip_email(result, wallet) if SiteSetting.siwe_no_email
     end
 
     result
@@ -198,6 +199,13 @@ class ::SiweAuthenticator < ::Auth::ManagedAuthenticator
   end
 
   private
+
+  # Discourse keeps this in the session, activates a new account whose address
+  # counts as checked, and refuses any other address the browser sends.
+  def skip_email(result, wallet)
+    result.email = DiscourseSiwe::NoEmail.placeholder(wallet)
+    result.email_valid = true
+  end
 
   # Groups go now; mirrored badges go in the next full mirror runs, which know
   # by the stored address that this account once had a wallet.
@@ -246,6 +254,7 @@ after_initialize do
   load File.expand_path('../lib/discourse_siwe/identity_store.rb', __FILE__)
   load File.expand_path('../lib/discourse_siwe/display_name_applier.rb', __FILE__)
   load File.expand_path('../lib/discourse_siwe/member_addresses.rb', __FILE__)
+  load File.expand_path('../lib/discourse_siwe/no_email.rb', __FILE__)
   load File.expand_path('../lib/discourse_siwe/badge_group_mapping.rb', __FILE__)
   load File.expand_path('../lib/discourse_siwe/badge_ownership.rb', __FILE__)
   load File.expand_path('../lib/discourse_siwe/group_sync_planner.rb', __FILE__)
