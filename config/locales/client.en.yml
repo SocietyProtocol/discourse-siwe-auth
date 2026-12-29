@@ -1,6 +1,11 @@
 en:
   admin_js:
     admin:
+      logs:
+        staff_actions:
+          actions:
+            siwe_change_wallet: 'change wallet'
+            siwe_group_sync: 'sync badge groups'
       site_settings:
         categories:
           discourse_siwe: 'Sign in With Ethereum'
