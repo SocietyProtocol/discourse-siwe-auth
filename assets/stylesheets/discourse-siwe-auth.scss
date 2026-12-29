@@ -63,6 +63,6 @@
   .user-nav__preferences-emails,
   .user-main .secondary div:has(> dt.email),
   #global-notice-alert-emails-disabled {
-    display: none;
+    display: none !important; // Discourse's own rule for navigation tabs is more specific.
   }
 }
