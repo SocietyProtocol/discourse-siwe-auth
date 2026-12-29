@@ -10,7 +10,8 @@ module DiscourseSiwe
     module_function
 
     # Returns the new address in the form a sign-in stores. actor: for the staff log.
-    def call(user, address, actor:)
+    # remove_email: whoever reads the mail of an account can set a new password.
+    def call(user, address, actor:, remove_email: false)
       wallet = checked_address(address)
       user.with_credential_lock do
         user.reload
@@ -27,7 +28,7 @@ module DiscourseSiwe
         user.user_associated_accounts.destroy_all
         UserAssociatedAccount.create!(provider_name: 'siwe', provider_uid: wallet, user: user, last_used: Time.zone.now)
         DisplayNameApplier.update_identities(user) { IdentityStore.switch_wallet(user, wallet.downcase) }
-        NoEmail.replace_placeholder(user, wallet)
+        NoEmail.move_to(user, wallet, remove_real: remove_email)
         end_access(user)
 
         StaffActionLogger.new(actor)

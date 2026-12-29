@@ -21,6 +21,14 @@ const Question = <template>
     <dd>{{@model.newWallet}}</dd>
   </dl>
   <p>{{i18n "admin.siwe_wallet.consequences"}}</p>
+  {{#if @model.emails.length}}
+    <p>{{i18n "admin.siwe_wallet.email"}}
+      {{#each @model.emails as |email|}}<br /><b>{{email}}</b>{{/each}}</p>
+    <label class="checkbox-label">
+      <input type="checkbox" {{on "change" @model.toggleRemoveEmail}} />
+      {{i18n "admin.siwe_wallet.remove_email"}}
+    </label>
+  {{/if}}
   {{#if @model.secondFactor}}
     <p>{{i18n "admin.siwe_wallet.second_factor"}}</p>
   {{/if}}
@@ -38,6 +46,7 @@ export default class SiweChangeWallet extends Component {
   @tracked wallet = this.args.user.siwe_wallet;
   @tracked newWallet = "";
   @tracked saving = false;
+  removeEmail = false;
 
   get shownWallet() {
     return this.wallet || i18n("admin.siwe_wallet.none");
@@ -82,8 +91,14 @@ export default class SiweChangeWallet extends Component {
     this.ask();
   }
 
-  ask() {
+  async ask() {
     const user = this.args.user;
+    try {
+      await user.checkEmail();
+    } catch (error) {
+      return popupAjaxError(error);
+    }
+    this.removeEmail = false;
     this.dialog.confirm({
       title: i18n("admin.siwe_wallet.title"),
       bodyComponent: Question,
@@ -91,6 +106,10 @@ export default class SiweChangeWallet extends Component {
         username: user.username,
         oldWallet: this.shownWallet,
         newWallet: this.newWallet.trim(),
+        emails: [user.email, ...(user.secondary_emails ?? [])].filter(
+          (email) => email && !email.endsWith(".invalid")
+        ),
+        toggleRemoveEmail: (event) => (this.removeEmail = event.target.checked),
         secondFactor: user.second_factor_enabled,
       },
       confirmButtonLabel: "admin.siwe_wallet.button",
@@ -100,14 +119,24 @@ export default class SiweChangeWallet extends Component {
   }
 
   async change() {
+    const user = this.args.user;
     this.saving = true;
     try {
       const { wallet } = await ajax(
-        `/discourse-siwe/admin/users/${this.args.user.id}/wallet`,
-        { type: "PUT", data: { wallet: this.newWallet } }
+        `/discourse-siwe/admin/users/${user.id}/wallet`,
+        {
+          type: "PUT",
+          data: { wallet: this.newWallet, remove_email: this.removeEmail },
+        }
       );
       this.wallet = wallet;
       this.newWallet = "";
+      // The page shows a button to load these again.
+      user.setProperties({
+        email: undefined,
+        secondary_emails: undefined,
+        associated_accounts: undefined,
+      });
       this.toasts.success({
         data: { message: i18n("admin.siwe_wallet.changed") },
       });

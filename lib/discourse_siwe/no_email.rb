@@ -22,10 +22,12 @@ module DiscourseSiwe
       taken ? address("#{wallet}-#{SecureRandom.hex(8)}") : address
     end
 
-    # A real address stays: it is the member's, not the wallet's.
-    def replace_placeholder(user, wallet)
-      return unless user.email.end_with?("@#{DOMAIN}")
+    # A placeholder belongs to the wallet. Real addresses are the member's and
+    # stay, unless the caller says that they are not.
+    def move_to(user, wallet, remove_real: false)
+      return unless remove_real || user.email.end_with?("@#{DOMAIN}")
 
+      user.user_emails.secondary.destroy_all if remove_real
       user.primary_email.skip_validate_email = true
       user.primary_email.update!(email: placeholder(wallet))
     end

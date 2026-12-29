@@ -238,6 +238,10 @@ Nobody can mail a member a link, so an admin gives the account another wallet:
    account. If you are not sure, do not do it.
 2. Open the admin page of the member, enter the address under "New wallet address", press
    "Change wallet" and compare the addresses in the question.
+3. If the account has an email address, the question shows it. **Whoever reads mail there can set
+   a new password and get in, also after the change**, and the holder of the old wallet may have
+   entered it. Unless you know that it is the member's, tick the box that removes it. The member
+   can enter one again where the forum allows that.
 
 The member signs in with the new wallet and has the account as before, with name, posts and
 settings. Only admins see the field, and the server checks it. The staff log keeps both
@@ -245,16 +249,18 @@ addresses. Nobody gets a mail or a message.
 
 * **The old wallet no longer opens the account.** All sessions end, and so does everything else
   that opens it: app keys, API keys that act as this member, passkeys, other linked logins, links
-  that were already mailed or begun, and the password (a member with a real address can set a
-  new one by mail). The old wallet can still sign up as somebody new.
+  that were already mailed or begun, and the password. An email address stays unless you remove it
+  in the question. The old wallet can still sign up as somebody new.
 * **Two-factor authentication stays on.** It opens nothing by itself, and it protects the member
   if somebody else talked you into this. If the member lost it too, or a thief may have turned
   it on, use "Disable" on the same page.
 * **What the old wallet gave goes**: groups that came from badges at once, mirrored badges with
   the next full runs of the badge sync, the ENS and Society names, a picture that came from
   them, and a display name made from them. The next sign-in brings those of the new wallet.
-  With group sync in `log` mode the groups stay, as everywhere. The username never changes by
-  itself; you can change it on the same page.
+  With group sync in `log` mode the groups stay, as everywhere. They also stay for admins,
+  moderators, owners of the group and exempt usernames, whom the sync never removes: look at
+  their groups yourself. A name or picture that the member chose stays. The username never
+  changes by itself; you can change it on the same page.
 * A wallet that belongs to another account is refused, and the message names that account.
   This happens when the member has already signed up again with the new wallet.
 * For the account of an admin, Discourse asks you to sign in with your own wallet once more if
@@ -266,7 +272,8 @@ addresses. Nobody gets a mail or a message.
   admin: API keys, webhooks, and other admins.
 
 If the only admin lost the wallet, somebody with access to the server does the same there.
-It takes effect at once:
+It takes effect at once, unless the account has an email address: then it changes nothing,
+shows the address, and asks you to add `,keep_email` or `,remove_email` after the wallet.
 
 ```bash
 bundle exec rake 'siwe:wallet:change[USERNAME,0x...]'

@@ -220,6 +220,31 @@ RSpec.describe "Changing the wallet of a member" do
       expect(member.reload.email).to eq("#{new_wallet.downcase}@wallet.invalid")
     end
 
+    describe "a real email address, which can set a new password" do
+      before do
+        SiteSetting.enable_local_logins = true
+        member.primary_email.update!(email: "unknown@example.com")
+        Fabricate(:secondary_email, user: member, email: "second@example.com")
+      end
+
+      it "stays when the admin says nothing about it" do
+        change
+        expect(User.find(member.id).emails).to contain_exactly("unknown@example.com", "second@example.com")
+      end
+
+      it "goes with the old wallet when the admin says so" do
+        put "/discourse-siwe/admin/users/#{member.id}/wallet.json", params: { wallet: new_wallet, remove_email: true }
+        expect(response.status).to eq(200)
+        expect(User.find(member.id).emails).to eq(["#{new_wallet.downcase}@wallet.invalid"])
+        %w[unknown@example.com second@example.com].each do |email|
+          expect_not_enqueued_with(job: :critical_user_email) do
+            browser.post "/session/forgot_password.json", params: { login: email }
+          end
+        end
+        expect(sign_in_with(new_key)).to eq(member.username)
+      end
+    end
+
     describe "what else could open the account" do
       it "ends every session" do
         open = browser
@@ -244,6 +269,23 @@ RSpec.describe "Changing the wallet of a member" do
         open.post path
         expect(open.response.status).to eq(403)
         sign_in_with(new_key, open) # also not for somebody who comes back in the same browser
+        expect(wallets(member)).to eq([new_wallet])
+      end
+
+      it "ends a link request that is already running" do
+        open = browser
+        sign_in_with(old_key, open)
+        open.post "/auth/siwe?reconnect=true"
+        answer_with(Eth::Key.new, open)
+        path = "#{URI(open.response.location).path}.json"
+
+        # Discourse has checked the session by the time it looks for the login to connect.
+        Users::AssociateAccountsController.any_instance.stubs(:ensure_logged_in).with do
+          DiscourseSiwe::WalletChange.call(User.find(member.id), new_wallet, actor: admin)
+          true
+        end
+        open.post path
+        expect(open.response.status).to eq(403)
         expect(wallets(member)).to eq([new_wallet])
       end
 
@@ -369,6 +411,68 @@ RSpec.describe "Changing the wallet of a member" do
     end
   end
 
+  describe "with Society names" do
+    before do
+      SiteSetting.siwe_society_enabled = true
+      look_up(old_wallet, "Old Society")
+      look_up(new_wallet, "New Society")
+      Jobs.run_immediately!
+      member.custom_fields.merge!(
+        "society_name" => "Old Society",
+        "preferred_identity" => "society",
+        "society_resolved_at" => Time.now.utc.iso8601,
+      )
+      member.save_custom_fields
+      sign_in(admin)
+    end
+
+    def look_up(wallet, name)
+      profile = { badge_id: "1", name: name, avatar: "https://example.com/#{name.parameterize}.png", bio: nil } if name
+      DiscourseSiwe::IdentityResolver.stubs(:resolve).with(wallet.downcase).returns(profile)
+    end
+
+    def sign_in_after_change
+      change
+      sign_in_with(new_key)
+      User.find(member.id)
+    end
+
+    it "shows the name of the new wallet after the next sign-in" do
+      member.update!(name: "Old Society")
+      Jobs::DownloadAvatarFromUrl.any_instance.expects(:execute).with(
+        has_entries("url" => "https://example.com/new-society.png"),
+      )
+      fresh = sign_in_after_change
+      expect(fresh.name).to eq("New Society")
+      expect(DiscourseSiwe::IdentityStore.web3_identities(fresh)[:preferred_identity]).to eq("society")
+    end
+
+    it "shows the address if the new wallet has no name" do
+      member.update!(name: "Old Society")
+      look_up(new_wallet, nil)
+      expect(sign_in_after_change.name).to start_with(new_wallet.downcase.first(6))
+    end
+
+    it "keeps a name and a picture that the member chose" do
+      picture = Fabricate(:upload, origin: nil)
+      member.update!(uploaded_avatar_id: picture.id)
+      Jobs::DownloadAvatarFromUrl.any_instance.expects(:execute).never
+      expect(sign_in_after_change).to have_attributes(name: "Chosen Name", uploaded_avatar_id: picture.id)
+    end
+
+    it "does not store the name of the old wallet when its lookup ends after the change" do
+      member.custom_fields["society_resolved_at"] = nil
+      member.save_custom_fields
+      DiscourseSiwe::IdentityResolver.stubs(:resolve).with do
+        DiscourseSiwe::WalletChange.call(User.find(member.id), new_wallet, actor: admin)
+      end.returns({ badge_id: "1", name: "Old Society", avatar: nil, bio: nil })
+      Jobs::RefreshSiweIdentity.new.execute(user_id: member.id)
+      fresh = User.find(member.id)
+      expect(fresh.name).to eq("Chosen Name")
+      expect(fresh.custom_fields["society_name"]).to be_nil
+    end
+  end
+
   describe "another admin" do
     fab!(:other_admin, :admin)
     let(:admin_key) { Eth::Key.new }
@@ -428,15 +532,24 @@ RSpec.describe "Changing the wallet of a member" do
 
     it "does the same for the only admin" do
       link(admin, Eth::Key.new.address.to_s)
-      expect(run(admin.username, new_wallet)).to include(new_wallet)
+      expect(run(admin.username, new_wallet, "keep_email")).to include(new_wallet)
       expect(sign_in_with(new_key)).to eq(admin.username)
       expect(log_entry.acting_user_id).to eq(Discourse::SYSTEM_USER_ID)
+    end
+
+    it "asks what to do with an email address before it changes anything" do
+      expect { run(member.username, new_wallet) }.to raise_error(SystemExit).and output(/#{member.email}/).to_stderr
+      expect(wallets(member)).to eq([old_wallet])
+      Rake::Task["siwe:wallet:change"].reenable
+      run(member.username, new_wallet, "remove_email")
+      expect(wallets(member)).to eq([new_wallet])
+      expect(User.find(member.id).email).to eq("#{new_wallet.downcase}@wallet.invalid")
     end
 
     it "says what is wrong and changes nothing" do
       expect { run("nobody", new_wallet) }.to raise_error(SystemExit).and output(/No account/).to_stderr
       Rake::Task["siwe:wallet:change"].reenable
-      expect { run(member.username, "0x1") }.to raise_error(SystemExit).and output(/not a wallet address/).to_stderr
+      expect { run(member.username, "0x1", "keep_email") }.to raise_error(SystemExit).and output(/not a wallet address/).to_stderr
       expect(wallets(member)).to eq([old_wallet])
     end
   end

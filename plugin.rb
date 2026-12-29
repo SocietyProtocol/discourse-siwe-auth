@@ -132,6 +132,7 @@ class ::SiweAuthenticator < ::Auth::ManagedAuthenticator
     ens_avatar = info[:image].presence
 
     if result.user
+      look_up = false
       cf = result.user.custom_fields
       old_wallet = cf['wallet_address'].presence
       DiscourseSiwe::GroupSyncRunner.drop_access(result.user) if old_wallet && old_wallet != wallet
@@ -144,10 +145,12 @@ class ::SiweAuthenticator < ::Auth::ManagedAuthenticator
         cf['wallet_unlinked_at'] = nil
         cf['ens_name']   = ens_name   if ens_name
         cf['ens_avatar'] = ens_avatar if ens_avatar
-        cf['preferred_identity'] ||= DiscourseSiwe::IdentityStore.default_preference(cf)
+        look_up = SiteSetting.siwe_society_enabled && DiscourseSiwe::IdentityStore.society_stale?(result.user)
+        # Without the Society name there is nothing to prefer yet.
+        cf['preferred_identity'] ||= DiscourseSiwe::IdentityStore.default_preference(cf) unless look_up
       end
 
-      if SiteSetting.siwe_society_enabled && DiscourseSiwe::IdentityStore.society_stale?(result.user)
+      if look_up
         Jobs.enqueue(:refresh_siwe_identity, user_id: result.user.id)
       end
       enqueue_group_sync(result.user)
@@ -303,6 +306,13 @@ after_initialize do
 
   add_to_serializer(:admin_detailed_user, :siwe_wallet, include_condition: -> { scope.is_admin? }) do
     DiscourseSiwe::WalletChange.linked_wallet(object)
+  end
+
+  # Connecting a login takes the account lock and checks the session again, as
+  # Discourse does for app keys. Else a request already running when an admin
+  # changes the wallet could put another wallet in its place.
+  reloadable_patch do
+    Users::AssociateAccountsController.around_action :with_authenticated_session, only: :connect
   end
 
   Discourse::Application.routes.prepend do

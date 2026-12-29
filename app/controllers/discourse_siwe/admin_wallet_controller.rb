@@ -13,7 +13,9 @@ module DiscourseSiwe
                                  type: 'siwe_unconfirmed_session', status: 403)
       end
 
-      render json: { wallet: WalletChange.call(user, params[:wallet], actor: current_user) }
+      wallet = WalletChange.call(user, params[:wallet], actor: current_user,
+                                                        remove_email: params[:remove_email].to_s == 'true')
+      render json: { wallet: wallet }
     rescue WalletChange::Refused => e
       render_json_error(e.message, status: 422)
     end

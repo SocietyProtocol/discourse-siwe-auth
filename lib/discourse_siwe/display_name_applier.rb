@@ -8,7 +8,7 @@ module DiscourseSiwe
   module DisplayNameApplier
     module_function
 
-    def apply(user)
+    def apply(user, picture: true)
       identities = IdentityStore.web3_identities(user)
       pref = identities[:preferred_identity]
 
@@ -16,7 +16,7 @@ module DiscourseSiwe
       user.name = new_name if new_name.present?
 
       avatar_url = avatar_for(pref, identities)
-      enqueue_avatar_download(user, avatar_url) if avatar_url.present?
+      enqueue_avatar_download(user, avatar_url) if picture && avatar_url.present?
     end
 
     # Saves the identity changes made in the block. A display name that came
@@ -29,6 +29,23 @@ module DiscourseSiwe
 
       apply(user)
       user.save
+    end
+
+    # Saves a new lookup made in the block and shows the preferred identity.
+    # A name or picture that the member chose stays.
+    def refresh(user)
+      own_name = user.name if user.name.present? && !from_identity?(user)
+      own_picture = user.uploaded_avatar_id && Upload.exists?(id: user.uploaded_avatar_id, origin: nil)
+      yield
+      user.save_custom_fields
+      apply(user, picture: !own_picture)
+      user.name = own_name if own_name
+      user.save!
+    end
+
+    # A sign-up without an ENS name suggests the whole address as the name.
+    def from_identity?(user)
+      identity_names(user).include?(user.name) || user.name.casecmp?(user.custom_fields['wallet_address'].to_s)
     end
 
     def identity_names(user)
