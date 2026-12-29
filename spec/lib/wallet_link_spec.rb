@@ -41,6 +41,13 @@ RSpec.describe "Group access and the linked wallet" do
     group.group_users.exists?(user_id: account.id)
   end
 
+  # Postgres dates a new member by the start of the transaction, and an example
+  # is one transaction, so the real time is set here.
+  def add_by_hand(account)
+    group.add(account)
+    group.group_users.find_by(user_id: account.id).update!(created_at: Time.zone.now)
+  end
+
   it "gives access to the holder" do
     connect(user, address)
     sync
@@ -99,6 +106,74 @@ RSpec.describe "Group access and the linked wallet" do
     expect(user.name).to start_with(address.downcase.first(6))
   end
 
+  describe "a member whom staff add by hand after the wallet is gone" do
+    before do
+      connect(user, address)
+      sync
+      authenticator.revoke(user)
+      add_by_hand(user)
+    end
+
+    it "stays through later syncs" do
+      3.times { expect(sync[:unlinked]).to eq({}) }
+      expect(sync("log")[:unlinked]).to eq({})
+      expect(member?(user)).to eq(true)
+    end
+
+    it "is judged by the badges again once a wallet is linked" do
+      connect(user, other_address)
+      expect(member?(user)).to eq(true)
+      sync
+      expect(member?(user)).to eq(true)
+      sync
+      expect(member?(user)).to eq(false)
+    end
+
+    it "is removed when the same wallet is linked and disconnected again" do
+      connect(user, address)
+      sync
+      authenticator.revoke(User.find(user.id))
+      expect(member?(user)).to eq(false)
+    end
+  end
+
+  it "ends at the next enforced sync when the wallet was disconnected in log mode" do
+    connect(user, address)
+    sync
+    SiteSetting.siwe_group_sync_mode = "log"
+    authenticator.revoke(user)
+    expect(member?(user)).to eq(true)
+    expect(sync("log")[:unlinked]).to eq("holders" => [user.username])
+
+    sync
+    expect(member?(user)).to eq(false)
+  end
+
+  it "ends at the next sync when an exempt member without a wallet is no longer exempt" do
+    connect(user, address)
+    sync
+    SiteSetting.siwe_group_sync_exempt_usernames = user.username
+    authenticator.revoke(user)
+    sync
+    expect(member?(user)).to eq(true)
+
+    SiteSetting.siwe_group_sync_exempt_usernames = ""
+    sync
+    expect(member?(user)).to eq(false)
+  end
+
+  it "is not given when the wallet is disconnected while the chain is read" do
+    connect(user, address)
+    DiscourseSiwe::GroupSyncRunner.stubs(:ownership).returns(
+      lambda do |addresses, ids|
+        authenticator.revoke(User.find(user.id))
+        addresses.to_h { |a| [a, ids.to_h { |id| [id, 1] }] }
+      end,
+    )
+    DiscourseSiwe::GroupSyncRunner.run(mode: "enforce", user_ids: [user.id], add_only: true)
+    expect(member?(user)).to eq(false)
+  end
+
   describe "wallet fields stored earlier" do
     before do
       user.custom_fields["wallet_address"] = address.downcase
@@ -109,6 +184,13 @@ RSpec.describe "Group access and the linked wallet" do
     it "give nothing without a link, and the next sync removes the member" do
       sync
       expect(member?(user)).to eq(false)
+    end
+
+    it "remove the member once: staff can add them again" do
+      sync
+      add_by_hand(user)
+      3.times { sync }
+      expect(member?(user)).to eq(true)
     end
 
     it "are removed without the chain being readable" do

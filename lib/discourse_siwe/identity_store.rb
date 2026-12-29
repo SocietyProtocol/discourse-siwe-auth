@@ -12,6 +12,7 @@ module DiscourseSiwe
       wallet_address ens_name ens_avatar
       society_badge_id society_name society_avatar society_bio
       preferred_identity society_resolved_at society_attempted_at
+      wallet_unlinked_at
     ].freeze
 
     # Profiles are looked up at most once per RESOLVED_TTL_SECONDS. After a
@@ -44,6 +45,14 @@ module DiscourseSiwe
     def switch_wallet(user, wallet)
       FIELDS.each { |field| user.custom_fields[field] = nil }
       user.custom_fields['wallet_address'] = wallet
+    end
+
+    # The wallet stays on record; the time tells the groups it gave from those
+    # that staff give afterwards.
+    def mark_unlinked(user, wallet)
+      user.custom_fields['wallet_address'] ||= wallet
+      user.custom_fields['wallet_unlinked_at'] = Time.now.utc.iso8601(6)
+      user.save_custom_fields
     end
 
     def default_preference(custom_fields)

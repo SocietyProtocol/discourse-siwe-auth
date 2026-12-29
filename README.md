@@ -183,6 +183,12 @@ ships **off** (`siwe_group_sync_mode` = `off`).
   the linked wallet; `siwe:groups:sync[log]` lists them first. If another wallet
   is linked, the job also clears the names stored for the old one. Staff, group
   owners and exempt members stay.
+* **Members added by hand:** a member without a linked wallet whom staff add to
+  a badge group stays in it, also when an earlier wallet was disconnected before.
+  Two exceptions: once the member links a wallet, its badges decide; and where
+  a wallet was disconnected on a version before 1.11.0, the first `enforce` run
+  cannot tell who was added by hand and removes the member once. Add them again
+  after that run, or list them in `siwe_group_sync_exempt_usernames` before it.
 * **Triggers:** a scheduled job (`Jobs::SiweGroupSync`, every 30 minutes) does
   the full reconcile and is the only place missing badges remove anyone; a per-login job
   (`Jobs::SyncSiweUserGroups`) is add-only.

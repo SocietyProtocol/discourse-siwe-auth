@@ -50,20 +50,27 @@ module DiscourseSiwe
 
       User.real.where(id: stale, active: true, staged: false).each_with_object({}) do |user, dropped|
         drop_access(user, mode: mode).each { |name| (dropped[name] ||= []) << user.username }
-        next unless mode == 'enforce' && links[user.id]
+        next unless mode == 'enforce'
 
-        DisplayNameApplier.update_identities(user) { IdentityStore.switch_wallet(user, links[user.id]) }
+        if links[user.id]
+          DisplayNameApplier.update_identities(user) { IdentityStore.switch_wallet(user, links[user.id]) }
+        elsif user.custom_fields['wallet_unlinked_at'].blank?
+          IdentityStore.mark_unlinked(user, nil)
+        end
       end
     end
 
     # Takes one member out of the badge groups (log mode only says which).
+    # Groups joined after the wallet was gone did not come from it: they stay.
     def drop_access(user, mode: SiteSetting.siwe_group_sync_mode)
       return [] unless %w[log enforce].include?(mode)
       return [] if protected?(user)
 
       groups = GroupStore.new(mode == 'enforce')
+      unlinked_at = IdentityStore.parse_time(user.custom_fields['wallet_unlinked_at'])
       names = mapping.keys.select do |name|
-        groups.members(name)&.include?(user.id) && !groups.protected_members(name).include?(user.id)
+        joined_at = groups.joined_at(name, user.id)
+        joined_at && !groups.protected_members(name).include?(user.id) && (unlinked_at.nil? || joined_at <= unlinked_at)
       end
       names.each { |name| groups.remove(name, user.id) }
     end
@@ -136,6 +143,10 @@ module DiscourseSiwe
         g && Set.new(g.group_users.pluck(:user_id))
       end
 
+      def joined_at(name, user_id)
+        group(name)&.group_users&.find_by(user_id: user_id)&.created_at
+      end
+
       def protected_members(name)
         g = group(name)
         g ? Set.new(g.group_users.where(owner: true).pluck(:user_id)) : Set.new
@@ -148,6 +159,9 @@ module DiscourseSiwe
         return unless user
 
         group(name).add(user)
+        # The wallet may have been disconnected while the chain was read.
+        return group(name).remove(user) unless MemberAddresses.linked?(user)
+
         audit('added', user, name)
       rescue ActiveRecord::RecordNotUnique
         nil # a login job added them first

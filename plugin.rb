@@ -141,6 +141,7 @@ class ::SiweAuthenticator < ::Auth::ManagedAuthenticator
         elsif cf['ens_name'].present? && !DiscourseSiwe::EnsResolver.normalised?(cf['ens_name'])
           %w[ens_name ens_avatar preferred_identity].each { |field| cf[field] = nil }
         end
+        cf['wallet_unlinked_at'] = nil
         cf['ens_name']   = ens_name   if ens_name
         cf['ens_avatar'] = ens_avatar if ens_avatar
         cf['preferred_identity'] ||= DiscourseSiwe::IdentityStore.default_preference(cf)
@@ -201,9 +202,8 @@ class ::SiweAuthenticator < ::Auth::ManagedAuthenticator
   # Groups go now; mirrored badges go in the next full mirror runs, which know
   # by the stored address that this account once had a wallet.
   def end_access(user, wallet)
-    user.custom_fields['wallet_address'] ||= wallet&.downcase
-    user.save_custom_fields
     DiscourseSiwe::GroupSyncRunner.drop_access(user)
+    DiscourseSiwe::IdentityStore.mark_unlinked(user, wallet&.downcase)
   end
 
   # Grants group access shortly after a login; removals are left to the
