@@ -289,26 +289,71 @@ A member who still has the old wallet and wants to change it goes the same way.
 
 ### Existing accounts
 
-Accounts that already have an address keep it and sign in as before. To remove the
-addresses:
+Accounts that already have an address keep it and sign in as before. To remove every address
+from a forum that will not send mail again:
 
 ```bash
 bundle exec rake siwe:emails:remove         # dry run, changes nothing
 bundle exec rake 'siwe:emails:remove[false]'
 ```
 
-It prints counts and usernames, never an address. **It cannot be undone** without a copy
-of the database, so make one first, and check that every admin can sign in with a wallet.
+**It cannot be undone** without a copy of the database, so make one first, and check that every
+admin can sign in with a wallet. The task prints names and counts, never an address, and can be
+run again at any time.
 
-* Accounts without a linked wallet are listed and left alone: they could not sign in any more.
-* It removes secondary addresses, tokens, change requests, mail logs, received mails, mailed
-  codes, and the address in invites, reviews, the staff log and other linked logins.
-* It does not touch posts that quote an address, blocked addresses (`screened_emails`), stored
-  webhook calls, the server's log files, and backups. Delete old backups yourself when you no
-  longer need the way back.
-* Members who never confirmed their address are listed as not active. An admin can activate
-  them. Discourse deletes them after 14 days if they never posted, and the wallet can then
-  sign up again.
+What it does:
+
+* Every account with a linked wallet gets its placeholder; secondary addresses are deleted.
+* It empties the mail logs, received mails, mail tokens and codes, address changes and the list
+  of blocked addresses (`screened_emails`), for the whole forum.
+* It clears the address in the staff log, linked logins, DiscourseConnect records, invites,
+  drafts, reviews, the search log, stored webhook calls and reports of illegal content. In text,
+  "(removed)" takes the place of any address, whoever it belongs to. An open invite to an
+  address can no longer be used: send a link instead.
+* It destroys all user exports, with the message that links to them.
+* It removes background jobs that hold an address if they only mail or have failed for good.
+  Other jobs are listed: let them finish, then run the task again.
+* It searches every text and JSON column of the database, also the schema `backup` that a
+  restore leaves behind, and lists what it finds by column, with two numbers: rows with an
+  address known from an account, mail or log, and rows with other text that looks like an
+  address. The dry run shows the same list for the time before. A later run no longer knows the
+  removed addresses and counts them under the second number. A database of 2 GB took half a
+  minute.
+
+What it lists as not done:
+
+* **Accounts without a linked wallet:** they could not sign in any more.
+* **Staged accounts:** Discourse made them for people who only wrote by mail.
+
+For both, use "Anonymize" or "Delete" on the admin page of the account, then run the task again:
+Discourse writes the address into the staff log when it anonymizes.
+
+Members who never confirmed their address are listed as not active. An admin can activate them.
+Discourse deletes them after 14 days if they never posted, and the wallet can then sign up again.
+
+What is left to do by hand, in this order:
+
+1. **Settings:** the task names the settings and `DISCOURSE_…` variables that hold an address.
+   Empty them, or keep the ones the public should see, such as `contact_email`.
+2. **Posts:** if the list at the end names `posts`, `post_revisions`, `topics`, `chat_messages`
+   or `user_profiles`, members wrote an address themselves. Search the forum for `@` with the
+   usual mail domains and edit the text, or run
+   `rake 'posts:remap[ann@example.com,(removed)]'` for each address and clear the shell history
+   afterwards. The history of an edited post still shows the address: delete its revisions for
+   good (needs the setting `can_permanently_delete`).
+   `posts.outbound_message_id` holds mail ids that only look like addresses.
+3. **Other columns in the list:** for each one, look at the rows in the database and decide. If
+   the schema is `backup`, remove it: `DROP SCHEMA backup CASCADE`.
+4. **Deleted exports:** with local uploads, Discourse moves deleted files to
+   `public/uploads/tombstone` and keeps them for `purge_deleted_uploads_grace_period_days`
+   (30 days). Delete the `.zip` and `.gz` files there and anything left in
+   `public/uploads/csv_exports`. On S3, delete them under `tombstone/`, with old versions.
+5. **Log files:** delete the old files in `log/` and the logs of the web server, PostgreSQL and
+   the containers. Clear the error log at `/logs` in the browser.
+6. **Database files:** deleted rows stay on the disk until the space is used again. Run
+   `VACUUM FULL ANALYZE` while the forum is stopped.
+7. **Backups:** when you no longer need the way back, delete every backup of the database and
+   the uploads made before this, also copies in other places, and make a new one.
 
 To go back for new members, turn `siwe_no_email` off, `enable_local_logins_via_email`,
 `email_editable` and the SMTP settings on, and set `disable_emails` to `no`. Accounts with a
