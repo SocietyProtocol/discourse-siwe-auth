@@ -85,6 +85,66 @@ RSpec.describe "Sign-in with Ethereum" do
     expect(UserAssociatedAccount.find_by(provider_name: "siwe").provider_uid).to eq(address)
   end
 
+  describe "a whole account" do
+    def confirm_email(user)
+      email_token = Fabricate(:email_token, user: user, email: user.email, scope: EmailToken.scopes[:signup])
+      get "/session/hp.json"
+      trap = response.parsed_body
+      put "/u/activate-account/#{email_token.token}",
+          params: {
+            password_confirmation: trap["value"],
+            challenge: trap["challenge"].reverse,
+          }
+    end
+
+    def sign_in_with_wallet(session = self)
+      message = fetch_message(session)
+      callback(message, sign(message), session)
+    end
+
+    it "can be made with a wallet, which stays linked after the email is confirmed" do
+      sign_in_with_wallet
+      get "/session/hp.json"
+      trap = response.parsed_body
+      post "/u.json",
+           params: {
+             username: "newmember",
+             email: "newmember@example.com",
+             password_confirmation: trap["value"],
+             challenge: trap["challenge"].reverse,
+           }
+      expect(response.parsed_body["success"]).to eq(true)
+      user = User.find_by(username: "newmember")
+      expect(user.active).to eq(false)
+      expect(user.custom_fields["wallet_address"]).to eq(wallet)
+
+      confirm_email(user)
+      expect(user.reload.active).to eq(true)
+
+      other = browser
+      sign_in_with_wallet(other)
+      other.get "/session/current.json"
+      expect(other.response.parsed_body["current_user"]["id"]).to eq(user.id)
+    end
+
+    it "can get a wallet in the preferences, and lose it again" do
+      user = Fabricate(:user)
+      sign_in(user)
+      post "/auth/siwe?reconnect=true"
+      expect(response.location).to include("/discourse-siwe/auth")
+      sign_in_with_wallet
+      expect(response.location).to include("/associate/")
+      post "#{URI(response.location).path}.json"
+      expect(response.status).to eq(200)
+      expect(DiscourseSiwe::MemberAddresses.linked).to eq(user.id => wallet)
+      expect(user.reload.custom_fields["wallet_address"]).to eq(wallet)
+
+      post "/u/#{user.username}/preferences/revoke-account.json", params: { provider_name: "siwe" }
+      expect(response.status).to eq(200)
+      expect(DiscourseSiwe::MemberAddresses.linked).to be_empty
+    end
+  end
+
   describe "the signed message" do
     {
       "chain" => ["Chain ID: 1", "Chain ID: 5"],

@@ -7,8 +7,8 @@ module DiscourseSiwe
   # uploads, the plugin store and the badges contract. Every rule lives in
   # BadgeMirror, BadgeCatalog and BadgeContent; this file only adapts.
   #
-  # Discourse APIs used (checked against 2026.8.0):
-  #   BadgeGranter.grant(badge, user, granted_by:)   (no suppress option exists in 2026.8.0: silence
+  # Discourse APIs used (checked against 2026.8.0 and 2027.1.0):
+  #   BadgeGranter.grant(badge, user, granted_by:)   (it has no suppress option: silence
   #     goes through the :badge_granter_suppress_notification modifier registered in plugin.rb,
   #     switched on only around one grant by with_suppressed)
   #   BadgeGranter.revoke(user_badge, revoked_by: optional)
