@@ -103,9 +103,12 @@ module DiscourseSiwe
     end
 
     # Members the sync may act on: the F2 member list (active, not staged,
-    # not anonymous, wallet on record) minus suspended and silenced users.
+    # not anonymous) with a wallet, minus suspended and silenced users. Members
+    # whose wallet is no longer linked stay in, without an address, so that the
+    # badges it gave them are revoked. Members who never had one are left out.
     def eligible_users
-      users = GroupSyncRunner.eligible_users(nil).select { |u| u[:addresses].any? }
+      unlinked = Set.new(MemberAddresses.stored.keys - MemberAddresses.linked.keys)
+      users = GroupSyncRunner.eligible_users(nil).select { |u| u[:addresses].any? || unlinked.include?(u[:id]) }
       ok = Set.new(User.where(id: users.map { |u| u[:id] }).not_suspended.not_silenced.pluck(:id))
       users.select { |u| ok.include?(u[:id]) }
     end

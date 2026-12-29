@@ -19,6 +19,22 @@ module DiscourseSiwe
       enqueue_avatar_download(user, avatar_url) if avatar_url.present?
     end
 
+    # Saves the identity changes made in the block. A display name that came
+    # from an identity the block removed is replaced; any other name stays.
+    def update_identities(user)
+      was_identity = identity_names(user).include?(user.name)
+      yield
+      user.save_custom_fields
+      return if !was_identity || identity_names(user).include?(user.name)
+
+      apply(user)
+      user.save
+    end
+
+    def identity_names(user)
+      %w[wallet ens society].map { |pref| display_name_for(pref, user.custom_fields.symbolize_keys) }.compact_blank
+    end
+
     def display_name_for(pref, identities)
       case pref
       when 'society'

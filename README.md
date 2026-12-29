@@ -180,7 +180,8 @@ ships **off** (`siwe_group_sync_mode` = `off`).
 * **A wallet that is disconnected, replaced or moved to another account** takes
   its groups with it at once, without confirmations or the limit above. The
   scheduled job does the same for accounts whose stored `wallet_address` is not
-  the linked wallet; `siwe:groups:sync[log]` lists them first. Staff, group
+  the linked wallet; `siwe:groups:sync[log]` lists them first. If another wallet
+  is linked, the job also clears the names stored for the old one. Staff, group
   owners and exempt members stay.
 * **Triggers:** a scheduled job (`Jobs::SiweGroupSync`, every 30 minutes) does
   the full reconcile and is the only place missing badges remove anyone; a per-login job
@@ -471,7 +472,11 @@ them in user custom fields:
 - `ens_name` / `ens_avatar` — resolved server-side if an RPC URL is configured.
   The ENS name is suggested as the default username; the ENS avatar is fetched
   from the ENS metadata service. Only names made of `a-z`, `0-9`, hyphens and
-  leading underscores are used; for any other name the address is shown.
+  leading underscores are used; for any other name the address is shown. This
+  is stricter than ENS itself: valid names with emoji or non-Latin letters are
+  not used either, because telling them from look-alikes needs the large ENSIP-15
+  tables. A member who already has such a name gets the address instead at the
+  next sign-in, and can still type any display name in their preferences.
 - `society_badge_id` / `society_name` / `society_avatar` / `society_bio` —
   resolved from Society Protocol using the configured subgraph (default) or
   direct RPC fallback.
@@ -587,7 +592,9 @@ Everything ships **off** (`siwe_badges_sync_mode` = `off`).
   counts. A duplicate's badge is never revoked on an unreadable balance. With
   one address per member this rule changes nothing.
 * **Who is evaluated:** active, not staged, not anonymous, not suspended, not
-  silenced, with a wallet on record. Everyone else is left exactly as is.
+  silenced, with a wallet on record. An account whose wallet was disconnected or
+  moved to another account counts as holding nothing, so its mirrored badges are
+  revoked under the safety rules below. Everyone else is left exactly as is.
 
 ### Safety
 
@@ -678,14 +685,13 @@ Grants and revokes are written to the staff action log as `siwe_badge_sync`.
 * Manual edits to a synced badge (name, description, enabled, type) are
   overwritten on the next run, and manual grants of a synced badge to members
   with a wallet are revoked by the reconcile.
-* Members without a wallet on record (staff or legacy accounts) get no badges
+* Members who never had a wallet on record (staff or legacy accounts) get no badges
   and are never touched. `granted_at` is the sync time: the subgraph has no
   mint timestamp.
 * Badge images are fetched once per source URL (at most 25 per run, so the
   first import of a large catalog takes a few runs). A failed fetch keeps the
   old image and is retried.
-* Badges are read on the wallet linked to the account only. A member without a
-  linked wallet keeps the badges mirrored before.
+* Badges are read on the wallet linked to the account only.
 * The on-chain holder count is not shown: the `Badges` operation does not
   select `holdersCount`.
 

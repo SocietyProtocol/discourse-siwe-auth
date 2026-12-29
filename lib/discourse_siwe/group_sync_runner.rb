@@ -46,15 +46,13 @@ module DiscourseSiwe
     # => { group => [usernames] }
     def drop_unlinked(mode)
       links = MemberAddresses.linked
-      stored = UserCustomField.where(name: 'wallet_address').where.not(value: [nil, '']).pluck(:user_id, :value).to_h
-      stale = stored.reject { |user_id, wallet| links[user_id] == wallet.downcase }.keys
+      stale = MemberAddresses.stored.reject { |user_id, wallet| links[user_id] == wallet.downcase }.keys
 
       User.real.where(id: stale, active: true, staged: false).each_with_object({}) do |user, dropped|
         drop_access(user, mode: mode).each { |name| (dropped[name] ||= []) << user.username }
         next unless mode == 'enforce' && links[user.id]
 
-        user.custom_fields['wallet_address'] = links[user.id]
-        user.save_custom_fields
+        DisplayNameApplier.update_identities(user) { IdentityStore.switch_wallet(user, links[user.id]) }
       end
     end
 

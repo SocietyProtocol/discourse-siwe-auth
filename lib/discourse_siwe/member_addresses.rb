@@ -21,6 +21,11 @@ module DiscourseSiwe
                            .pluck(:provider_uid, :user_id).to_h { |uid, user_id| [uid.downcase, user_id] }.invert
     end
 
+    # { user_id => address } of the last linked wallet, also after it is gone.
+    def stored
+      UserCustomField.where(name: 'wallet_address').where.not(value: [nil, '']).pluck(:user_id, :value).to_h
+    end
+
     def linked?(user)
       UserAssociatedAccount.exists?(provider_name: 'siwe', user_id: user.id)
     end

@@ -40,6 +40,12 @@ module DiscourseSiwe
       true
     end
 
+    # Another wallet is linked now: nothing known about the old one stays.
+    def switch_wallet(user, wallet)
+      FIELDS.each { |field| user.custom_fields[field] = nil }
+      user.custom_fields['wallet_address'] = wallet
+    end
+
     def default_preference(custom_fields)
       if nonempty?(custom_fields['society_name']) then 'society'
       elsif nonempty?(custom_fields['ens_name'])  then 'ens'

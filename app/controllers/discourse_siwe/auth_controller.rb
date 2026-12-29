@@ -12,10 +12,10 @@ module DiscourseSiwe
     def message
       RateLimiter.new(nil, "siwe-message-#{request.remote_ip}", 30, 1.minute).performed!
 
-      eth_account = params[:eth_account]
-      chain_id = params[:chain_id]
+      eth_account = params[:eth_account].to_s
+      chain_id = params[:chain_id].to_s
 
-      unless eth_account.present? && eth_account.match?(/\A0x[0-9a-fA-F]{40}\z/)
+      unless eth_account.match?(/\A0x[0-9a-fA-F]{40}\z/)
         return render json: { error: "Invalid Ethereum address" }, status: 400
       end
 
@@ -24,7 +24,7 @@ module DiscourseSiwe
         return render json: { error: "Invalid Ethereum address" }, status: 400
       end
 
-      unless chain_id.present? && chain_id.match?(/\A[1-9][0-9]*\z/)
+      unless chain_id.match?(/\A[1-9][0-9]*\z/)
         return render json: { error: "Invalid chain ID" }, status: 400
       end
 

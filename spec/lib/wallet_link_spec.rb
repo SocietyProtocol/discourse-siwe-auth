@@ -132,6 +132,38 @@ RSpec.describe "Group access and the linked wallet" do
       expect(user.reload.custom_fields["wallet_address"]).to eq(other_address.downcase)
     end
 
+    it "take the names of the old wallet with them when corrected" do
+      user.custom_fields.merge!(
+        "ens_name" => "example.eth",
+        "society_name" => "Example Outpost",
+        "society_badge_id" => "7",
+        "preferred_identity" => "society",
+      )
+      user.save_custom_fields
+      user.update!(name: "Example Outpost")
+      UserAssociatedAccount.create!(
+        provider_name: "siwe",
+        provider_uid: other_address,
+        user: user,
+        last_used: Time.zone.now,
+      )
+
+      sync("log")
+      expect(user.reload.name).to eq("Example Outpost")
+
+      sync
+      stored = User.find(user.id)
+      fields = stored.custom_fields.slice(*DiscourseSiwe::IdentityStore::FIELDS)
+      expect(fields).to eq("wallet_address" => other_address.downcase)
+      expect(stored.name).to start_with(other_address.downcase.first(6))
+    end
+
+    it "do not change a display name the member chose" do
+      user.update!(name: "Chosen Name")
+      connect(user, other_address)
+      expect(user.reload.name).to eq("Chosen Name")
+    end
+
     it "are only reported in log mode" do
       SiteSetting.siwe_group_sync_mode = "log"
       expect(sync("log")[:unlinked]).to eq("holders" => [user.username])
@@ -142,6 +174,52 @@ RSpec.describe "Group access and the linked wallet" do
       SiteSetting.siwe_group_sync_exempt_usernames = user.username
       sync
       expect(member?(user)).to eq(true)
+    end
+  end
+
+  describe "mirrored badges" do
+    fab!(:badge)
+
+    before do
+      DiscourseSiwe::BadgeMirrorRunner::RecordStore.new.save_record(
+        token_id: 1, badge_id: badge.id, name_chain: badge.name, backfilled: true,
+      )
+      DiscourseSiwe::BadgeMirrorRunner.stubs(:catalog_source).returns(nil)
+    end
+
+    def mirror(times = 1)
+      times.times { DiscourseSiwe::BadgeMirrorRunner.run(mode: "enforce") }
+    end
+
+    def badge_holders
+      UserBadge.where(badge_id: badge.id).pluck(:user_id)
+    end
+
+    it "move with the wallet to another account" do
+      connect(user, address)
+      mirror
+      expect(badge_holders).to eq([user.id])
+
+      connect(other_user, address)
+      mirror(2)
+      expect(badge_holders).to eq([other_user.id])
+    end
+
+    it "end when the wallet is disconnected, also without a stored address" do
+      connect(user, address)
+      mirror
+      UserCustomField.where(user_id: user.id, name: "wallet_address").delete_all
+
+      authenticator.revoke(User.find(user.id))
+      mirror(2)
+      expect(badge_holders).to be_empty
+    end
+
+    it "stay with members who never had a wallet" do
+      BadgeGranter.grant(badge, other_user)
+      connect(user, address)
+      mirror(3)
+      expect(badge_holders).to contain_exactly(user.id, other_user.id)
     end
   end
 

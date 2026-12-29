@@ -115,9 +115,10 @@ class ::SiweAuthenticator < ::Auth::ManagedAuthenticator
     auth_token&.provider_uid || super
   end
 
-  # Disconnecting the wallet ends the group access it gave.
+  # Disconnecting the wallet ends the access it gave.
   def revoke(user, skip_remote: false)
-    super.tap { DiscourseSiwe::GroupSyncRunner.drop_access(user) }
+    wallet = UserAssociatedAccount.find_by(provider_name: name, user_id: user.id)&.provider_uid
+    super.tap { end_access(user, wallet) }
   end
 
   def after_authenticate(auth_token, existing_account: nil)
@@ -129,7 +130,7 @@ class ::SiweAuthenticator < ::Auth::ManagedAuthenticator
 
     # The wallet moved to another account: access moves with it.
     if previous_owner && previous_owner != result.user
-      DiscourseSiwe::GroupSyncRunner.drop_access(previous_owner)
+      end_access(previous_owner, wallet)
     end
 
     info = auth_token[:info] || {}
@@ -140,23 +141,16 @@ class ::SiweAuthenticator < ::Auth::ManagedAuthenticator
     if result.user
       cf = result.user.custom_fields
       old_wallet = cf['wallet_address'].presence
-      old_ens_name = cf['ens_name'].presence
-      if old_wallet != wallet
-        DiscourseSiwe::GroupSyncRunner.drop_access(result.user) if old_wallet
-        DiscourseSiwe::IdentityStore::FIELDS.each { |field| cf[field] = nil }
-      elsif old_ens_name && !DiscourseSiwe::EnsResolver.normalised?(old_ens_name)
-        %w[ens_name ens_avatar preferred_identity].each { |field| cf[field] = nil }
-      end
-      cf['wallet_address'] = wallet
-      cf['ens_name']   = ens_name   if ens_name
-      cf['ens_avatar'] = ens_avatar if ens_avatar
-      cf['preferred_identity'] ||= DiscourseSiwe::IdentityStore.default_preference(cf)
-      result.user.save_custom_fields
-
-      # The display name came from an identity that is gone.
-      if old_ens_name && cf['ens_name'] != old_ens_name && result.user.name == old_ens_name
-        DiscourseSiwe::DisplayNameApplier.apply(result.user)
-        result.user.save
+      DiscourseSiwe::GroupSyncRunner.drop_access(result.user) if old_wallet && old_wallet != wallet
+      DiscourseSiwe::DisplayNameApplier.update_identities(result.user) do
+        if old_wallet != wallet
+          DiscourseSiwe::IdentityStore.switch_wallet(result.user, wallet)
+        elsif cf['ens_name'].present? && !DiscourseSiwe::EnsResolver.normalised?(cf['ens_name'])
+          %w[ens_name ens_avatar preferred_identity].each { |field| cf[field] = nil }
+        end
+        cf['ens_name']   = ens_name   if ens_name
+        cf['ens_avatar'] = ens_avatar if ens_avatar
+        cf['preferred_identity'] ||= DiscourseSiwe::IdentityStore.default_preference(cf)
       end
 
       if SiteSetting.siwe_society_enabled && DiscourseSiwe::IdentityStore.society_stale?(result.user)
@@ -210,6 +204,14 @@ class ::SiweAuthenticator < ::Auth::ManagedAuthenticator
   end
 
   private
+
+  # Groups go now; mirrored badges go in the next full mirror runs, which know
+  # by the stored address that this account once had a wallet.
+  def end_access(user, wallet)
+    user.custom_fields['wallet_address'] ||= wallet&.downcase
+    user.save_custom_fields
+    DiscourseSiwe::GroupSyncRunner.drop_access(user)
+  end
 
   # Grants group access shortly after a login; removals are left to the
   # scheduled reconcile. Never allowed to break a login.

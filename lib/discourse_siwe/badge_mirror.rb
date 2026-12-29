@@ -28,7 +28,8 @@ module DiscourseSiwe
   #   images      ->(url) { { upload_id:, hash: } | nil }, bounded by config.image_timeout seconds in total
   #   grants      #holders(badge_id) -> Set of user ids   #grant(badge_id, user_id, suppress:)
   #               #revoke(badge_id, user_id)
-  #   users       [{ id:, username:, addresses: [..] }] eligible members with a wallet
+  #   users       [{ id:, username:, addresses: [..] }] eligible members; no address means
+  #               their wallet is no longer linked, so they hold nothing
   #   ownership   ->(addresses, token_ids) { { address => { id => Integer | nil } } },
   #               raising BadgeOwnership::SourceError when the chain is unusable
   #
@@ -293,7 +294,7 @@ module DiscourseSiwe
         current &= evaluated if user_ids
         key = record[:token_id].to_s
         desired = Set.new
-        unknown = Set.new(current - evaluated) # not evaluated (ineligible, suspended, no wallet): untouched
+        unknown = Set.new(current - evaluated) # not evaluated (ineligible, suspended, never had a wallet): untouched
         owners.each do |winner|
           held = holdings[winner[:id]]
           if held[:held].include?(record[:token_id])
@@ -398,7 +399,7 @@ module DiscourseSiwe
           values = user[:addresses].map { |address| (balances[address] || {})[token_id] }
           if values.compact.any?(&:positive?)
             held << token_id
-          elsif values.empty? || values.include?(nil)
+          elsif values.include?(nil)
             unknown << token_id
           end
         end

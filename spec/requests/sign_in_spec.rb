@@ -220,6 +220,21 @@ RSpec.describe "Sign-in with Ethereum" do
     expect(response.status).to eq(400)
   end
 
+  describe "malformed message requests" do
+    {
+      "a list as the address" => { eth_account: ["0x#{"1" * 40}"], chain_id: 1 },
+      "a nested address" => { eth_account: { x: 1 }, chain_id: 1 },
+      "a list as the chain" => { eth_account: "0x#{"1" * 40}", chain_id: [1] },
+      "a nested chain" => { eth_account: "0x#{"1" * 40}", chain_id: { x: 1 } },
+      "nothing" => {},
+    }.each do |what, params|
+      it "are refused with #{what}" do
+        get "/discourse-siwe/message.json", params: params
+        expect(response.status).to eq(400)
+      end
+    end
+  end
+
   describe "rate limits" do
     before { RateLimiter.enable }
 
