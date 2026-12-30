@@ -983,6 +983,22 @@ class MirrorHoldersTest < Minitest::Test
     assert_equal [2, 77], usernames_of(@world, @badge)
   end
 
+  def test_a_member_whose_wallet_is_no_longer_linked_loses_the_badge_after_confirmation
+    @world.user_badges[@badge] << 1
+    users = [user(1), user(2, A)] # the wallet moved from 1 to 2
+    run_mirror(users, A => { 13 => 1 })
+    assert_equal [1, 2], usernames_of(@world, @badge)
+    run_mirror(users, A => { 13 => 1 })
+    assert_equal [2], usernames_of(@world, @badge)
+  end
+
+  def test_a_member_without_a_linked_wallet_keeps_the_badge_while_the_chain_is_unreadable
+    @world.user_badges[@badge] << 1
+    boom = ->(_a, _i) { raise DiscourseSiwe::BadgeOwnership::SourceError, 'down' }
+    3.times { run_mirror([user(1), user(2, A)], {}, ownership: boom) }
+    assert_equal [1], usernames_of(@world, @badge)
+  end
+
   def test_a_chain_error_aborts_everything
     @world.user_badges[@badge] << 1
     boom = ->(_a, _i) { raise DiscourseSiwe::BadgeOwnership::SourceError, 'wrong chain' }

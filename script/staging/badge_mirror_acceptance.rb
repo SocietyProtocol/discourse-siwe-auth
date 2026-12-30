@@ -227,7 +227,7 @@ module BadgeMirrorAcceptance
 
       # --- eligible users -------------------------------------------------------------
       puts 'eligible users'
-      users.each { |u| u.custom_fields['wallet_address'] = wallets[u]; u.save_custom_fields }
+      users.each { |u| UserAssociatedAccount.create!(provider_name: 'siwe', provider_uid: wallets[u], user_id: u.id, last_used: Time.zone.now) }
       u3.update!(suspended_till: 1.day.from_now, suspended_at: Time.zone.now)
       u4.update!(silenced_till: 1.day.from_now)
       eligible = Set.new(Runner.eligible_users.map { |x| x[:id] })

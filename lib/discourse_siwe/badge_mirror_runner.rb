@@ -7,8 +7,8 @@ module DiscourseSiwe
   # uploads, the plugin store and the badges contract. Every rule lives in
   # BadgeMirror, BadgeCatalog and BadgeContent; this file only adapts.
   #
-  # Discourse APIs used (checked against 2026.8.0):
-  #   BadgeGranter.grant(badge, user, granted_by:)   (no suppress option exists in 2026.8.0: silence
+  # Discourse APIs used (checked against 2026.8.0 and 2027.1.0):
+  #   BadgeGranter.grant(badge, user, granted_by:)   (it has no suppress option: silence
   #     goes through the :badge_granter_suppress_notification modifier registered in plugin.rb,
   #     switched on only around one grant by with_suppressed)
   #   BadgeGranter.revoke(user_badge, revoked_by: optional)
@@ -103,9 +103,12 @@ module DiscourseSiwe
     end
 
     # Members the sync may act on: the F2 member list (active, not staged,
-    # not anonymous, wallet on record) minus suspended and silenced users.
+    # not anonymous) with a wallet, minus suspended and silenced users. Members
+    # whose wallet is no longer linked stay in, without an address, so that the
+    # badges it gave them are revoked. Members who never had one are left out.
     def eligible_users
-      users = GroupSyncRunner.eligible_users(nil).select { |u| u[:addresses].any? }
+      unlinked = Set.new(MemberAddresses.stored.keys - MemberAddresses.linked.keys)
+      users = GroupSyncRunner.eligible_users(nil).select { |u| u[:addresses].any? || unlinked.include?(u[:id]) }
       ok = Set.new(User.where(id: users.map { |u| u[:id] }).not_suspended.not_silenced.pluck(:id))
       users.select { |u| ok.include?(u[:id]) }
     end

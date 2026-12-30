@@ -33,7 +33,7 @@ module DiscourseSiwe
         name = decode_string(
           DiscourseSiwe::EthRpc.eth_call(resolver, "0x#{REVERSE_NAME_SELECTOR}#{reverse_node}", http: http)
         )
-        return [nil, nil] if name.blank?
+        return [nil, nil] unless normalised?(name)
 
         # Forward verify — resolve name back to address to prevent spoofing.
         forward_node = namehash(name)
@@ -51,6 +51,13 @@ module DiscourseSiwe
       end
     rescue StandardError
       [nil, nil]
+    end
+
+    # Only plain names count: a-z, 0-9, hyphens and leading underscores. For
+    # these the ENS rules (ENSIP-15) are this simple. Names with other
+    # characters need its large tables of look-alikes, so they are not shown.
+    def normalised?(name)
+      !name.to_s.empty? && name.split('.', -1).all? { |label| label.match?(/\A(?!..--)_*[a-z0-9-]+\z/) }
     end
 
     # Compute ENS namehash for a domain name.

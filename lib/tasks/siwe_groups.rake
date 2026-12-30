@@ -53,6 +53,7 @@ namespace :siwe do
     def print_report(result)
       puts "status: #{result[:status]} (mode #{result[:mode]})#{result[:at] ? " at #{result[:at]}" : ''}"
       puts "error: #{result[:error]}" if result[:error]
+      (result[:unlinked] || {}).each { |name, users| puts "  #{name}: wallet no longer linked, removed first: #{users.join(', ')}" }
       (result[:groups] || {}).each do |name, g|
         if g[:missing]
           puts "  #{name}: group does not exist (run siwe:groups:bootstrap)"

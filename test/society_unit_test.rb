@@ -156,4 +156,23 @@ class IdentityStoreTest < Minitest::Test
     assert_equal '0xabc', identities[:wallet_address]
     assert_equal 'wallet', identities[:preferred_identity]
   end
+
+  def test_web3_identities_hides_a_name_that_is_not_normalised
+    user = Struct.new(:custom_fields).new({ 'ens_name' => 'Example.eth' })
+    assert_nil DiscourseSiwe::IdentityStore.web3_identities(user)[:ens_name]
+    user.custom_fields['ens_name'] = 'example.eth'
+    assert_equal 'example.eth', DiscourseSiwe::IdentityStore.web3_identities(user)[:ens_name]
+  end
+
+  def test_normalised_names
+    %w[example.eth a-b.example.eth 0x1.eth _dnslink.example.eth 1--2.eth].each do |name|
+      assert DiscourseSiwe::EnsResolver.normalised?(name), name
+    end
+    # Capitals, spaces, empty labels, a misplaced underscore, a punycode
+    # prefix, a Cyrillic letter and an invisible character.
+    ['Example.eth', 'exa mple.eth', '.eth', 'example..eth', 'example.eth.', 'exam_ple.eth', 'xn--example.eth',
+     "ex\u0430mple.eth", "example\u200d.eth", "example.eth\n", '', nil].each do |name|
+      refute DiscourseSiwe::EnsResolver.normalised?(name), name.inspect
+    end
+  end
 end

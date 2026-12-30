@@ -71,6 +71,7 @@ namespace :siwe do
     User.joins(:_custom_fields)
         .where(user_custom_fields: { name: 'wallet_address' })
         .where.not(user_custom_fields: { value: [nil, ''] })
+        .where(id: UserAssociatedAccount.where(provider_name: 'siwe').select(:user_id))
         .find_in_batches(batch_size: batch_size) do |users|
       societies = DiscourseSiwe::IdentityResolver.resolve_many(
         users.map { |user| user.custom_fields['wallet_address'] },

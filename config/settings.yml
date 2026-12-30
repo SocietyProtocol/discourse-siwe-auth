@@ -6,6 +6,7 @@ discourse_siwe:
     default: ''
   siwe_ethereum_rpc_url:
     default: ''
+    secret: true
   siwe_statement:
     client: true
     default: 'Sign in with Ethereum'

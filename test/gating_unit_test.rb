@@ -253,6 +253,13 @@ class GatingAuditTest < Minitest::Test
     { status: :ok, mode: 'log', groups: groups }
   end
 
+  def test_members_whose_wallet_is_no_longer_linked_would_lose_access
+    sync = ok_sync('vip-gold' => { add: [], remove: [], deferred: [], kept: [] }).merge(unlinked: { 'vip-gold' => ['anna'] })
+    r = Audit.report(sync, gated: ['vip-gold'])
+    refute r[:ok]
+    assert_equal ['anna'], r[:groups]['vip-gold'][:lose_access]
+  end
+
   def test_a_clean_group_passes
     r = Audit.report(ok_sync('vip-gold' => { add: ['a'], remove: [], deferred: [], kept: ['fritz'] }), gated: ['vip-gold'])
     assert r[:ok]

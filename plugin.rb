@@ -2,7 +2,7 @@
 
 # name: Web3 Outpost sign-in for Discourse
 # about: Sign in with Ethereum and display your web3 identity (wallet, ENS, or Society Protocol outpost) in Discourse. Forked and extended from signinwithethereum/discourse-siwe-auth by Society Protocol.
-# version: 1.10.1
+# version: 1.11.0
 # authors: Society Protocol
 # url: https://github.com/SocietyProtocol/discourse-siwe-auth
 
@@ -100,7 +100,7 @@ class ::SiweAuthenticator < ::Auth::ManagedAuthenticator
     SiteSetting.discourse_siwe_enabled
   end
 
-  def primary_email_verified?
+  def primary_email_verified?(_auth_token)
     false
   end
 
@@ -108,11 +108,23 @@ class ::SiweAuthenticator < ::Auth::ManagedAuthenticator
     auth_token&.provider_uid || super
   end
 
+  # Disconnecting the wallet ends the access it gave.
+  def revoke(user, skip_remote: false)
+    wallet = UserAssociatedAccount.find_by(provider_name: name, user_id: user.id)&.provider_uid
+    super.tap { end_access(user, wallet) }
+  end
+
   def after_authenticate(auth_token, existing_account: nil)
+    previous_owner = UserAssociatedAccount.find_by(provider_name: name, provider_uid: auth_token&.uid)&.user
     result = super
 
     wallet = auth_token&.uid&.downcase
     return result unless wallet.present?
+
+    # The wallet moved to another account: access moves with it.
+    if previous_owner && previous_owner != result.user
+      end_access(previous_owner, wallet)
+    end
 
     info = auth_token[:info] || {}
     ens_name   = info[:nickname].presence
@@ -121,11 +133,19 @@ class ::SiweAuthenticator < ::Auth::ManagedAuthenticator
 
     if result.user
       cf = result.user.custom_fields
-      cf['wallet_address'] ||= wallet
-      cf['ens_name']   = ens_name   if ens_name
-      cf['ens_avatar'] = ens_avatar if ens_avatar
-      cf['preferred_identity'] ||= DiscourseSiwe::IdentityStore.default_preference(cf)
-      result.user.save_custom_fields
+      old_wallet = cf['wallet_address'].presence
+      DiscourseSiwe::GroupSyncRunner.drop_access(result.user) if old_wallet && old_wallet != wallet
+      DiscourseSiwe::DisplayNameApplier.update_identities(result.user) do
+        if old_wallet != wallet
+          DiscourseSiwe::IdentityStore.switch_wallet(result.user, wallet)
+        elsif cf['ens_name'].present? && !DiscourseSiwe::EnsResolver.normalised?(cf['ens_name'])
+          %w[ens_name ens_avatar preferred_identity].each { |field| cf[field] = nil }
+        end
+        cf['wallet_unlinked_at'] = nil
+        cf['ens_name']   = ens_name   if ens_name
+        cf['ens_avatar'] = ens_avatar if ens_avatar
+        cf['preferred_identity'] ||= DiscourseSiwe::IdentityStore.default_preference(cf)
+      end
 
       if SiteSetting.siwe_society_enabled && DiscourseSiwe::IdentityStore.society_stale?(result.user)
         Jobs.enqueue(:refresh_siwe_identity, user_id: result.user.id)
@@ -179,6 +199,13 @@ class ::SiweAuthenticator < ::Auth::ManagedAuthenticator
 
   private
 
+  # Groups go now; mirrored badges go in the next full mirror runs, which know
+  # by the stored address that this account once had a wallet.
+  def end_access(user, wallet)
+    DiscourseSiwe::GroupSyncRunner.drop_access(user)
+    DiscourseSiwe::IdentityStore.mark_unlinked(user, wallet&.downcase)
+  end
+
   # Grants group access shortly after a login; removals are left to the
   # scheduled reconcile. Never allowed to break a login.
   def enqueue_group_sync(user)
@@ -213,6 +240,7 @@ end
 
 after_initialize do
   load File.expand_path('../lib/discourse_siwe/eth_rpc.rb', __FILE__)
+  load File.expand_path('../lib/discourse_siwe/issued_message.rb', __FILE__)
   load File.expand_path('../lib/discourse_siwe/ens_resolver.rb', __FILE__)
   load File.expand_path('../lib/discourse_siwe/identity_resolver.rb', __FILE__)
   load File.expand_path('../lib/discourse_siwe/identity_store.rb', __FILE__)
@@ -250,7 +278,7 @@ after_initialize do
   end
 
   add_to_serializer(:user, :include_web3_identities?) do
-    scope&.user == object
+    scope&.user == object && DiscourseSiwe::MemberAddresses.linked?(object)
   end
 
   Discourse::Application.routes.prepend do

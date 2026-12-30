@@ -12,6 +12,7 @@ module DiscourseSiwe
       wallet_address ens_name ens_avatar
       society_badge_id society_name society_avatar society_bio
       preferred_identity society_resolved_at society_attempted_at
+      wallet_unlinked_at
     ].freeze
 
     # Profiles are looked up at most once per RESOLVED_TTL_SECONDS. After a
@@ -40,6 +41,20 @@ module DiscourseSiwe
       true
     end
 
+    # Another wallet is linked now: nothing known about the old one stays.
+    def switch_wallet(user, wallet)
+      FIELDS.each { |field| user.custom_fields[field] = nil }
+      user.custom_fields['wallet_address'] = wallet
+    end
+
+    # The wallet stays on record; the time tells the groups it gave from those
+    # that staff give afterwards.
+    def mark_unlinked(user, wallet)
+      user.custom_fields['wallet_address'] ||= wallet
+      user.custom_fields['wallet_unlinked_at'] = Time.now.utc.iso8601(6)
+      user.save_custom_fields
+    end
+
     def default_preference(custom_fields)
       if nonempty?(custom_fields['society_name']) then 'society'
       elsif nonempty?(custom_fields['ens_name'])  then 'ens'
@@ -51,7 +66,7 @@ module DiscourseSiwe
       cf = user.custom_fields
       {
         wallet_address: cf['wallet_address'],
-        ens_name: cf['ens_name'],
+        ens_name: EnsResolver.normalised?(cf['ens_name']) ? cf['ens_name'] : nil,
         ens_avatar: cf['ens_avatar'],
         society_badge_id: cf['society_badge_id'],
         society_name: cf['society_name'],

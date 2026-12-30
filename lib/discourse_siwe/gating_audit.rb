@@ -5,7 +5,7 @@ module DiscourseSiwe
   # who is in the group today without the badge that would put them there?
   # Pure; the inputs come from a log-mode group sync and the database.
   #
-  #   sync_result  BadgeGroupSync#run result in log mode
+  #   sync_result  GroupSyncRunner.run result in log mode
   #   gated        group names used by gated categories
   #   walletless   { group => [usernames] } non-staff members with no wallet on record
   #   unmapped     group names that no badge feeds
@@ -20,7 +20,7 @@ module DiscourseSiwe
         row = (sync_result[:groups] || {})[name] || {}
         groups[name] = {
           missing: row[:missing] == true,
-          lose_access: ((row[:remove] || []) + (row[:deferred] || [])).uniq.sort,
+          lose_access: ((row[:remove] || []) + (row[:deferred] || []) + ((sync_result[:unlinked] || {})[name] || [])).uniq.sort,
           kept: (row[:kept] || []).sort,
           walletless: (walletless[name] || []).sort,
           unmapped: unmapped.include?(name),
