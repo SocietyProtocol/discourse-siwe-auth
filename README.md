@@ -723,7 +723,8 @@ them in user custom fields:
   next sign-in, and can still type any display name in their preferences.
 - `society_badge_id` / `society_name` / `society_avatar` / `society_bio` —
   resolved from Society Protocol using the configured subgraph (default) or
-  direct RPC fallback.
+  direct RPC fallback. The fallback reads the profile's metadata only from
+  public https addresses, without redirects, up to 1 MB.
 
 A default `preferred_identity` is chosen automatically: Society if available,
 otherwise ENS, otherwise wallet. `DisplayNameApplier` then applies it to

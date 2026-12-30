@@ -2,6 +2,7 @@
 
 require 'net/http'
 require 'json'
+require 'timeout'
 
 module DiscourseSiwe
   # Resolves a Society Protocol profile badge for an Ethereum address.
@@ -59,6 +60,8 @@ module DiscourseSiwe
     LOOKUP_FAILED = :lookup_failed
     ADDRESS_RE = /\A0x[0-9a-fA-F]{40}\z/.freeze
     FILEBASE_GATEWAY = 'https://ipfs.filebase.io/ipfs/'
+    METADATA_MAX_BYTES = 1024 * 1024
+    METADATA_TIMEOUT = 15 # seconds, for the whole download
 
     def self.resolve(wallet_address)
       new(wallet_address).resolve
@@ -306,18 +309,21 @@ module DiscourseSiwe
       LOOKUP_FAILED
     end
 
+    # The profile's owner chooses this address, so it goes through Discourse's
+    # guarded download: public hosts on the standard port only, no redirects.
     def fetch_metadata(metadata_uri)
       url = normalize_url(metadata_uri)
-      return nil if url.to_s.strip.empty?
+      return nil unless url&.start_with?('https://')
 
-      uri = URI(url)
-      http = Net::HTTP.new(uri.host, uri.port)
-      http.use_ssl = uri.scheme == 'https'
-      http.open_timeout = 10
-      http.read_timeout = 10
-      JSON.parse(http.request(Net::HTTP::Get.new(uri.request_uri)).body)
+      file = Timeout.timeout(METADATA_TIMEOUT) do
+        FileHelper.download(url, max_file_size: METADATA_MAX_BYTES, tmp_file_name: 'siwe-metadata', read_timeout: 10)
+      end
+      metadata = JSON.parse(file.read)
+      metadata if metadata.is_a?(Hash)
     rescue StandardError
       nil
+    ensure
+      file&.close!
     end
 
     def normalize_url(url)
