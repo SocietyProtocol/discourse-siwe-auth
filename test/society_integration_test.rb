@@ -13,6 +13,8 @@
 $LOAD_PATH.unshift(*Dir[File.join(__dir__, '..', 'gems/*/gems/keccak-*/lib')])
 
 require 'minitest/autorun'
+require 'open-uri'
+require 'tempfile'
 require_relative '../lib/discourse_siwe/eth_rpc'
 require_relative '../lib/discourse_siwe/identity_resolver'
 
@@ -42,6 +44,15 @@ module SiteSetting
     def siwe_ethereum_rpc_url
       RPC_URL
     end
+  end
+end
+
+# Stands in for Discourse's guarded download.
+class FileHelper
+  def self.download(url, **)
+    file = Tempfile.new('siwe-metadata')
+    file.write(URI(url).open(&:read))
+    file.tap(&:rewind)
   end
 end
 
