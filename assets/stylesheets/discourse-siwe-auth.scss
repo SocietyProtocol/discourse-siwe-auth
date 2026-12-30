@@ -54,3 +54,33 @@
     object-fit: cover;
   }
 }
+
+.siwe-change-wallet .value,
+.siwe-change-wallet-question dd {
+  overflow-wrap: anywhere;
+}
+
+.siwe-change-wallet input {
+  width: 100%;
+  max-width: 27em;
+  margin-bottom: 0.5em;
+}
+
+.siwe-change-wallet-question dd {
+  margin: 0 0 0.5em;
+  font-family: var(--d-font-family--monospace, monospace);
+}
+
+// Accounts without email: what no Discourse setting hides.
+.siwe-no-email {
+  .signup-body .siwe .create-account-email,
+  .invites-show .email-input,
+  .create-invite-modal [data-name="restrictTo"],
+  .create-invite-with-roles-modal [data-name="domain"],
+  .user-preferences .pref-email,
+  .user-nav__preferences-emails,
+  .user-main .secondary div:has(> dt.email),
+  #global-notice-alert-emails-disabled {
+    display: none !important; // Discourse's own rule for navigation tabs is more specific.
+  }
+}

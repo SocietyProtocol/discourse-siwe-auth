@@ -72,7 +72,8 @@ module DiscourseSiwe
         society_name: cf['society_name'],
         society_avatar: cf['society_avatar'],
         society_bio: cf['society_bio'],
-        preferred_identity: cf['preferred_identity'] || 'wallet',
+        # Empty: the member chose nothing yet, or not since the wallet changed.
+        preferred_identity: nonempty?(cf['preferred_identity']) ? cf['preferred_identity'] : default_preference(cf),
       }
     end
 

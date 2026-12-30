@@ -2,7 +2,7 @@
 
 # name: Web3 Outpost sign-in for Discourse
 # about: Sign in with Ethereum and display your web3 identity (wallet, ENS, or Society Protocol outpost) in Discourse. Forked and extended from signinwithethereum/discourse-siwe-auth by Society Protocol.
-# version: 1.11.0
+# version: 1.12.0
 # authors: Society Protocol
 # url: https://github.com/SocietyProtocol/discourse-siwe-auth
 
@@ -114,6 +114,20 @@ class ::SiweAuthenticator < ::Auth::ManagedAuthenticator
     super.tap { end_access(user, wallet) }
   end
 
+  # Discourse counts any password, passkey or other linked login. Here only those
+  # count that the login page takes: without local logins it takes no password and
+  # no passkey. A password does not count without a real address either: a changed
+  # wallet leaves one that nobody knows, and only a mail could replace it.
+  def only_way_in?(user)
+    return false if description_for_user(user).blank?
+    others = Discourse.enabled_authenticators.reject { |a| a.name == name }
+    return false if others.any? { |a| a.description_for_user(user).present? }
+    return true unless SiteSetting.enable_local_logins
+
+    password = user.has_password? && !user.email.end_with?('.invalid')
+    !password && !(SiteSetting.enable_passkeys && user.passkey_credential_ids.present?)
+  end
+
   def after_authenticate(auth_token, existing_account: nil)
     previous_owner = UserAssociatedAccount.find_by(provider_name: name, provider_uid: auth_token&.uid)&.user
     result = super
@@ -132,6 +146,7 @@ class ::SiweAuthenticator < ::Auth::ManagedAuthenticator
     ens_avatar = info[:image].presence
 
     if result.user
+      look_up = false
       cf = result.user.custom_fields
       old_wallet = cf['wallet_address'].presence
       DiscourseSiwe::GroupSyncRunner.drop_access(result.user) if old_wallet && old_wallet != wallet
@@ -144,10 +159,12 @@ class ::SiweAuthenticator < ::Auth::ManagedAuthenticator
         cf['wallet_unlinked_at'] = nil
         cf['ens_name']   = ens_name   if ens_name
         cf['ens_avatar'] = ens_avatar if ens_avatar
-        cf['preferred_identity'] ||= DiscourseSiwe::IdentityStore.default_preference(cf)
+        look_up = SiteSetting.siwe_society_enabled && DiscourseSiwe::IdentityStore.society_stale?(result.user)
+        # Without the Society name there is nothing to prefer yet.
+        cf['preferred_identity'] ||= DiscourseSiwe::IdentityStore.default_preference(cf) unless look_up
       end
 
-      if SiteSetting.siwe_society_enabled && DiscourseSiwe::IdentityStore.society_stale?(result.user)
+      if look_up
         Jobs.enqueue(:refresh_siwe_identity, user_id: result.user.id)
       end
       enqueue_group_sync(result.user)
@@ -160,12 +177,14 @@ class ::SiweAuthenticator < ::Auth::ManagedAuthenticator
       )
       result.name       = ens_name   if ens_name
       result.avatar_url = ens_avatar if ens_avatar
+      skip_email(result, wallet) if SiteSetting.siwe_no_email
     end
 
     result
   end
 
   def after_create_account(user, auth_result)
+    refuse_linked_wallet(user, auth_result)
     super
     extra = auth_result[:extra_data] || {}
     wallet = extra['wallet_address'] || extra[:wallet_address]
@@ -198,6 +217,21 @@ class ::SiweAuthenticator < ::Auth::ManagedAuthenticator
   end
 
   private
+
+  # An admin may have given the wallet to an account while the sign-up form was
+  # open. Discourse would move it; this error makes it answer "already taken".
+  def refuse_linked_wallet(user, auth_result)
+    uid = (auth_result[:extra_data] || {}).with_indifferent_access[:uid]
+    owner = UserAssociatedAccount.lock.find_by(provider_name: name, provider_uid: uid)&.user
+    raise ActiveRecord::RecordNotUnique, 'wallet already linked' if owner && owner != user
+  end
+
+  # Discourse keeps this in the session, activates a new account whose address
+  # counts as checked, and refuses any other address the browser sends.
+  def skip_email(result, wallet)
+    result.email = DiscourseSiwe::NoEmail.placeholder(wallet)
+    result.email_valid = true
+  end
 
   # Groups go now; mirrored badges go in the next full mirror runs, which know
   # by the stored address that this account once had a wallet.
@@ -246,6 +280,8 @@ after_initialize do
   load File.expand_path('../lib/discourse_siwe/identity_store.rb', __FILE__)
   load File.expand_path('../lib/discourse_siwe/display_name_applier.rb', __FILE__)
   load File.expand_path('../lib/discourse_siwe/member_addresses.rb', __FILE__)
+  load File.expand_path('../lib/discourse_siwe/no_email.rb', __FILE__)
+  load File.expand_path('../lib/discourse_siwe/keep_only_wallet.rb', __FILE__)
   load File.expand_path('../lib/discourse_siwe/badge_group_mapping.rb', __FILE__)
   load File.expand_path('../lib/discourse_siwe/badge_ownership.rb', __FILE__)
   load File.expand_path('../lib/discourse_siwe/group_sync_planner.rb', __FILE__)
@@ -261,7 +297,9 @@ after_initialize do
   load File.expand_path('../lib/discourse_siwe/badge_mirror.rb', __FILE__)
   load File.expand_path('../lib/discourse_siwe/badge_mirror_runner.rb', __FILE__)
   load File.expand_path('../lib/discourse_siwe/system_badges.rb', __FILE__)
+  load File.expand_path('../lib/discourse_siwe/wallet_change.rb', __FILE__)
   load File.expand_path('../app/controllers/discourse_siwe/auth_controller.rb', __FILE__)
+  load File.expand_path('../app/controllers/discourse_siwe/admin_wallet_controller.rb', __FILE__)
   load File.expand_path('../app/jobs/regular/refresh_siwe_identity.rb', __FILE__)
   load File.expand_path('../app/jobs/regular/sync_siwe_user_groups.rb', __FILE__)
   load File.expand_path('../app/jobs/scheduled/siwe_group_sync.rb', __FILE__)
@@ -270,6 +308,13 @@ after_initialize do
 
   DiscourseSiwe::IdentityStore::FIELDS.each do |field|
     User.register_custom_field_type(field, :string)
+  end
+
+  reloadable_patch do
+    UserEmail.attr_accessor :from_wallet
+    EmailValidator.prepend DiscourseSiwe::NoEmail::RefuseEntered
+    UserAuthenticator.prepend DiscourseSiwe::NoEmail::AcceptFromWallet
+    UsersController.prepend DiscourseSiwe::KeepOnlyWallet
   end
 
   # Expose web3 identities only to the owning user.
@@ -281,9 +326,22 @@ after_initialize do
     scope&.user == object && DiscourseSiwe::MemberAddresses.linked?(object)
   end
 
+  add_to_serializer(:admin_detailed_user, :siwe_wallet, include_condition: -> { scope.is_admin? }) do
+    DiscourseSiwe::WalletChange.linked_wallet(object)
+  end
+
+  # Connecting a login takes the account lock and checks the session again, as
+  # Discourse does for app keys. Else a request already running when an admin
+  # changes the wallet could put another wallet in its place.
+  reloadable_patch do
+    Users::AssociateAccountsController.around_action :with_authenticated_session, only: :connect
+  end
+
   Discourse::Application.routes.prepend do
     get  '/discourse-siwe/auth'           => 'discourse_siwe/auth#index'
     get  '/discourse-siwe/message'        => 'discourse_siwe/auth#message'
     post '/discourse-siwe/update-identity' => 'discourse_siwe/auth#update_identity'
+    put  '/discourse-siwe/admin/users/:user_id/wallet' => 'discourse_siwe/admin_wallet#update',
+         constraints: AdminConstraint.new
   end
 end

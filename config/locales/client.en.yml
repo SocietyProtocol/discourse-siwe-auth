@@ -1,9 +1,27 @@
 en:
   admin_js:
     admin:
+      logs:
+        staff_actions:
+          actions:
+            siwe_change_wallet: 'change wallet'
+            siwe_group_sync: 'sync badge groups'
       site_settings:
         categories:
           discourse_siwe: 'Sign in With Ethereum'
+      siwe_wallet:
+        title: 'Change the wallet'
+        wallet: 'Wallet'
+        none: 'none'
+        old: 'Old wallet address'
+        new: 'New wallet address'
+        button: 'Change wallet'
+        confirm: 'Whoever has the new wallet gets the account of %{username}. Only go on if you are sure who asked you.'
+        consequences: 'The old wallet can no longer sign in. All sessions, app keys, passkeys, other linked logins and the password stop working.'
+        email: 'This account has an email address. Whoever reads mail there can set a new password and get in, also after this change:'
+        remove_email: 'This is not the address of the member, or I do not know it: remove it. The member can enter one again.'
+        second_factor: 'Two-factor authentication stays on. If the member no longer has it, or somebody else may have turned it on, disable it on this page afterwards.'
+        changed: 'Wallet changed. The member can sign in with the new wallet now.'
   js:
     discourse_siwe:
       identity:
@@ -12,6 +30,9 @@ en:
           wallet: 'Wallet'
           ens: 'ENS'
           society: 'Society Protocol'
+      no_email:
+        awaiting_activation: 'Your account is not active. Please ask an admin to activate it.'
+        awaiting_approval: 'A staff member has to approve your account first. You will not get a message about it, so please try again later.'
     login:
       siwe:
         name: 'SIWE'

@@ -127,6 +127,7 @@ WalletConnect / Reown project ID. Without a project ID, only injected wallets
 | **Discourse siwe enabled** | Enable or disable Sign-In with Ethereum authentication. |
 | **Siwe ethereum rpc url** | _Optional, secret._ An Ethereum JSON-RPC endpoint used for ENS name/avatar resolution and EIP-1271 signature verification (required for smart contract wallets like SAFE). A dedicated provider (Alchemy, Infura) is recommended. Example: `https://mainnet.infura.io/v3/YOUR_KEY`. |
 | **Siwe project ID** | _Optional._ A WalletConnect / Reown project ID. Without it, only injected wallets (MetaMask, Safe, etc.) are available. To enable WalletConnect, create a free project ID at [dashboard.reown.com](https://dashboard.reown.com). |
+| **Siwe no email** | Accounts without an email address: new members are never asked for one. Off by default. See [Accounts without email](#accounts-without-email). |
 | **Siwe statement** | The human-readable statement shown in the SIWE message. Defaults to "Sign in with Ethereum". |
 | **Siwe society enabled** | Enable Society Protocol identity resolution and the display-identity toggle. |
 | **Siwe society subgraph url** | _Optional._ The Society Protocol subgraph endpoint. Defaults to the live mainnet endpoint; leave blank to force direct RPC resolution. |
@@ -155,6 +156,241 @@ so a profile-less identity is not cached. The `Users` document in
 `lib/discourse_siwe/identity_resolver.rb` is a copy of the gateway registry,
 and a unit test compares it (and the `Users` policy's `id`, `id_in`, and array
 limit) when the subgraph repo sits next to this one.
+
+## Accounts without email
+
+With `siwe_no_email` on, a wallet is all a member needs. A first sign-in asks
+only for a username; the account is active at once and no mail is sent. Discourse
+needs an address for every account, so the plugin stores a placeholder made from
+the wallet: `0x…@wallet.invalid`. Domains under `.invalid` do not exist, and
+Discourse never sends a mail there.
+
+* At sign-in only **new** accounts get a placeholder. An existing account is found by its
+  linked wallet alone, never by an address, and keeps the address it has until you
+  [remove it](#existing-accounts).
+* Nobody can enter an address `@wallet.invalid`, whether `siwe_no_email` is on or off: not at
+  sign-up, in the preferences, in an invite, or through the API. The browser cannot change the
+  placeholder either: Discourse keeps it in the session and refuses a sign-up with any other
+  address. If somebody entered the placeholder of a wallet before version 1.12, that wallet
+  gets another one.
+* If staff delete an account that has a placeholder and block its address, its wallet cannot
+  sign up again. An admin can undo this under Admin > Logs > Screened Emails. An account that
+  still has a real address is different: blocking that address does not stop the wallet, so
+  suspend such a member instead of deleting the account.
+* Nobody can remove their wallet in the preferences while nothing else opens the account.
+  Without local logins an old password or a passkey does not open it. An admin can attach
+  another wallet, see [A lost wallet](#a-lost-wallet).
+* The plugin hides what no setting hides: the address at sign-up, on the profile and in the
+  preferences, the Emails tab, the address field of the invite dialog, and the banner "All
+  outgoing email has been globally disabled". Admins still see the placeholder on the admin
+  page of a member.
+* `auth_skip_create_confirm` stays off. It would skip the form, and with it the choice of a
+  username: everybody would start as the first 20 characters of the wallet address.
+
+### Discourse settings that belong to it
+
+| Setting | Value | Why |
+| --- | --- | --- |
+| `siwe_no_email` | on | |
+| `enable_local_logins` | off | No password sign-up or login, which would ask for an address. |
+| `enable_local_logins_via_email` | off | No login by mailed link or code. |
+| `enable_passkeys` | off | Without local logins no page takes a passkey. Hidden setting, see below. |
+| `email_editable` | off | Nobody can enter an address later. |
+| `disable_emails` | `yes` | Discourse prepares no notification mails. |
+| `disable_digest_emails` | on | No summaries. |
+| `new_version_emails` | off | Would go to `contact_email`. |
+| `invalidate_inactive_admin_email_after_days` | `0` | **Important.** Otherwise an admin who is away for a year loses the account and its wallet, and only a mail would bring it back. |
+| `allow_bulk_invite` | off | Invites from a list of addresses. |
+| `enable_staged_users` | off | No private messages to addresses, and no accounts made for them. |
+| `send_email_messages_allowed_groups` | empty | The same for members, should staged users come back on. Not enough alone: Discourse always keeps admins and moderators in this list. |
+| `share_links` | without `email` | The share menu offers "Send via email". |
+| `gravatar_enabled` | off | Pictures by address, and the dialog shows the address. |
+| `automatically_download_gravatars` | off | Discourse would ask gravatar.com about every placeholder. |
+| `allow_email_invites` | off | Invite links only. Hidden setting, see below. |
+| `enable_secondary_emails` | off | Hidden setting, see below. |
+
+Keep these at their defaults: `reply_by_email_enabled`, `email_in`,
+`manual_polling_enabled`, `pop3_polling_enabled`, `auth_overrides_email`,
+`enable_local_logins_via_code`, `moderators_view_emails` and
+`allow_all_users_to_flag_illegal_content` off, `disable_mailing_list_mode` and
+`enforce_second_factor_on_external_auth` on, `allowed_email_domains` empty (a list there
+would refuse the placeholder). Logins with Google, GitHub and the like stay off too: each
+sign-in there stores the address again.
+
+Hidden settings are not in the admin pages. Set them in the environment
+(`DISCOURSE_ALLOW_EMAIL_INVITES=false`, `DISCOURSE_ENABLE_SECONDARY_EMAILS=false`,
+`DISCOURSE_ENABLE_PASSKEYS=false`) or once with
+`rails runner 'SiteSetting.allow_email_invites = false'`.
+
+Two help texts for people without notifications still say "Notifications will also be sent to
+your email". Remove that sentence under Admin > Site texts, in `js.user.no_notifications_body`
+and `js.user.no_notifications_page_body`. With `must_approve_users` on, also change
+`activation.approval_required`, which promises a mail after accepting an invite. The plugin
+itself replaces the two messages at sign-in, for an account that is not active and for one that
+is not approved. The page `/password-reset` still answers and speaks of a mail, but nothing
+links to it.
+
+The SMTP settings can be left out. Mail to a placeholder is dropped before Discourse
+looks for a mail server. Mail to a real address, for example the test mail an admin can
+send, fails in the background and shows up in the log.
+
+### What needed a mail, and what to do instead
+
+| | Without mail |
+| --- | --- |
+| Making somebody an admin | Works for an admin with a second factor. Without one, Discourse only says that it sent a mail, and nothing happens. **Every admin should turn on two-factor authentication** (Preferences > Security) and save the backup codes. |
+| Confirming it is you before a sensitive change | Works: "Sign in with Ethereum" again. |
+| Downloading a backup | The button only sends a link by mail. Copy the file on the server (`public/backups/default`), or make the link there: `rails runner 'puts EmailBackupToken.set(User.find_by_username("NAME").id)'`, then open `/admin/backups/FILE?token=TOKEN` signed in as that admin, within a day. |
+| `/u/admin-login` | The page answers, but its mail never comes. With access to the server: `rails runner 'u = User.find_by_username("NAME"); puts "#{Discourse.base_url}/session/email-login/#{u.email_tokens.create!(email: u.email, scope: EmailToken.scopes[:email_login]).token}"'` prints a link that signs this admin in once. Treat it like a password. |
+| Admins who are away for long | Kept, with the setting above. |
+| The first admin, `DISCOURSE_DEVELOPER_EMAILS` | On the server, see [The first admin](#the-first-admin). Never put a placeholder in `DISCOURSE_DEVELOPER_EMAILS`: it would make whoever holds that address an admin, and that need not be the owner of the wallet. |
+| Activating an account | Use "Activate Account" on the admin page of the member. "Send Activation Email" says it worked, but no mail arrives. |
+| Invites | By link, no longer by mail. |
+| Deleting an account, data export, flags, reviews, approval, suspension | Work. Members get a message in the forum where there is one; a rejected or suspended person gets no mail, so tell them another way. |
+| Notifications | In the forum and as browser notifications. No mails and no summaries. |
+
+### The first admin
+
+On a new forum Discourse shows its installation page instead of the forum, so nobody can
+finish a sign-up. Switch that page off on the server:
+
+```bash
+rails runner 'SiteSetting.has_login_hint = false; SiteSetting.global_notice = ""'
+```
+
+Then sign in with the wallet, choose a username, and make the account of that wallet an admin:
+
+```bash
+rails runner 'User.joins(:user_associated_accounts).find_by!("provider_name = ? AND lower(provider_uid) = lower(?)", "siwe", "0x…").grant_admin!'
+```
+
+It finds the account by its linked wallet and stops with an error if there is none. The same
+command helps a forum that has lost all its admins.
+
+### A lost wallet
+
+Nobody can mail a member a link, so an admin gives the account another wallet:
+
+1. **Make sure who is asking**, over a channel you trust. Whoever has the new wallet gets the
+   account. If you are not sure, do not do it.
+2. Open the admin page of the member, enter the address under "New wallet address", press
+   "Change wallet" and compare the addresses in the question.
+3. If the account has an email address, the question shows it. **Whoever reads mail there can set
+   a new password and get in, also after the change**, and the holder of the old wallet may have
+   entered it. Unless you know that it is the member's, tick the box that removes it. The member
+   can enter one again where the forum allows that.
+
+The member signs in with the new wallet and has the account as before, with name, posts and
+settings. Only admins see the field, and the server checks it. The staff log keeps both
+addresses. Nobody gets a mail or a message.
+
+* **The old wallet no longer opens the account.** All sessions end, and so does everything else
+  that opens it: app keys, API keys that act as this member, passkeys, other linked logins, links
+  that were already mailed or begun, and the password. An email address stays unless you remove it
+  in the question. The old wallet can still sign up as somebody new.
+* **Two-factor authentication stays on.** It opens nothing by itself, and it protects the member
+  if somebody else talked you into this. If the member lost it too, or a thief may have turned
+  it on, use "Disable" on the same page.
+* **What the old wallet gave goes**: groups that came from badges at once, mirrored badges with
+  the next full runs of the badge sync, the ENS and Society names, a picture that came from
+  them, and a display name made from them. The next sign-in brings those of the new wallet.
+  With group sync in `log` mode the groups stay, as everywhere. They also stay for admins,
+  moderators, owners of the group and exempt usernames, whom the sync never removes: look at
+  their groups yourself. A name or picture that the member chose stays. The username never
+  changes by itself; you can change it on the same page.
+* A wallet that belongs to another account is refused, and the message names that account.
+  This happens when the member has already signed up again with the new wallet.
+* For the account of an admin, Discourse asks you to sign in with your own wallet once more if
+  your last sign-in was more than five minutes ago. No mail is needed. Enter the address again
+  after that.
+* An address in `DISCOURSE_DEVELOPER_EMAILS` makes the account of that wallet an admin. While the old
+  wallet is listed there, the change is refused: take it out and restart the forum first.
+* If the wallet of an admin was **stolen**, also look at what the thief may have made as an
+  admin: API keys, webhooks, and other admins.
+
+If the only admin lost the wallet, somebody with access to the server does the same there.
+It takes effect at once, unless the account has an email address: then it changes nothing,
+shows the address, and asks you to add `,keep_email` or `,remove_email` after the wallet.
+
+```bash
+bundle exec rake 'siwe:wallet:change[USERNAME,0x...]'
+```
+
+### Existing accounts
+
+Accounts that already have an address keep it and sign in as before. To remove every address
+from a forum that will not send mail again:
+
+```bash
+bundle exec rake siwe:emails:remove         # dry run, changes nothing
+bundle exec rake 'siwe:emails:remove[false]'
+```
+
+**It cannot be undone** without a copy of the database, so make one first, and check that every
+admin can sign in with a wallet. The task prints names and counts, never an address, and can be
+run again at any time.
+
+What it does:
+
+* Every account with a linked wallet gets its placeholder; secondary addresses are deleted.
+* It empties the mail logs, received mails, mail tokens and codes, address changes and the list
+  of blocked addresses (`screened_emails`), for the whole forum. Blocked wallets stay blocked.
+* It clears the address in the staff log, linked logins, DiscourseConnect records, invites,
+  drafts, reviews, the search log, stored webhook calls and reports of illegal content. In text,
+  "(removed)" takes the place of any address, whoever it belongs to. An open invite to an
+  address can no longer be used: send a link instead.
+* It destroys all user exports, with the message that links to them.
+* It removes background jobs that hold an address if they only mail or have failed for good.
+  Other jobs are listed: let them finish, then run the task again.
+* It searches every text and JSON column of the database, also the schema `backup` that a
+  restore leaves behind, and lists what it finds by column, with two numbers: rows with an
+  address known from an account, mail or log, and rows with other text that looks like an
+  address. The dry run shows the same list for the time before. A later run no longer knows the
+  removed addresses and counts them under the second number. A database of 2 GB took half a
+  minute.
+
+What it lists as not done:
+
+* **Accounts without a linked wallet:** they could not sign in any more.
+* **Staged accounts:** Discourse made them for people who only wrote by mail.
+
+For both, use "Anonymize" or "Delete" on the admin page of the account, then run the task again:
+Discourse writes the address into the staff log when it anonymizes.
+
+Members who never confirmed their address are listed as not active. An admin can activate them.
+Discourse deletes them after 14 days if they never posted, and the wallet can then sign up
+again.
+
+What is left to do by hand, in this order:
+
+1. **Settings:** the task names the settings and `DISCOURSE_…` variables that hold an address.
+   Empty them, or keep the ones the public should see, such as `contact_email`.
+2. **Posts:** if the list at the end names `posts`, `post_revisions`, `topics`, `chat_messages`
+   or `user_profiles`, members wrote an address themselves. Search the forum for `@` with the
+   usual mail domains and edit the text, or run
+   `rake 'posts:remap[ann@example.com,(removed)]'` for each address and clear the shell history
+   afterwards. The history of an edited post still shows the address: delete its revisions for
+   good (needs the setting `can_permanently_delete`).
+   `posts.outbound_message_id` holds mail ids that only look like addresses.
+3. **Other columns in the list:** for each one, look at the rows in the database and decide. If
+   the schema is `backup`, remove it: `DROP SCHEMA backup CASCADE`.
+4. **Deleted exports:** with local uploads, Discourse moves deleted files to
+   `public/uploads/tombstone` and keeps them for `purge_deleted_uploads_grace_period_days`
+   (30 days). Delete the `.zip` and `.gz` files there and anything left in
+   `public/uploads/csv_exports`. On S3, delete them under `tombstone/`, with old versions.
+5. **Log files:** delete the old files in `log/` and the logs of the web server, PostgreSQL and
+   the containers. Clear the error log at `/logs` in the browser.
+6. **Database files:** deleted rows stay on the disk until the space is used again. Run
+   `VACUUM FULL ANALYZE` while the forum is stopped.
+7. **Backups:** when you no longer need the way back, delete every backup of the database and
+   the uploads made before this, also copies in other places, and make a new one.
+
+### Going back to email
+
+For new members, turn `siwe_no_email` off, `enable_local_logins_via_email`,
+`email_editable` and the SMTP settings on, and set `disable_emails` to `no`. Accounts with a
+placeholder go on working with their wallet and can then enter an address. Removed addresses
+come back only with a copy of the database.
 
 ## Groups follow badges
 
@@ -202,7 +438,7 @@ rake 'siwe:groups:report'               # the last full report
 
 ## Token-gated categories
 
-Groups that follow badge holders are described in [Groups follow badges](#configuration) (`siwe_group_badge_mapping`). Token-gated **categories** add the missing half: which groups can see which categories. It is configuration, applied by a rake task, never by a background job.
+Groups that follow badge holders are described in [Groups follow badges](#groups-follow-badges) (`siwe_group_badge_mapping`). Token-gated **categories** add the missing half: which groups can see which categories. It is configuration, applied by a rake task, never by a background job.
 
 Put the YAML in the `siwe_gating_config` site setting (it lives in the database, so the production layout is not in this public repo), or point `SIWE_GATING_FILE` at a file for one run.
 
@@ -353,7 +589,7 @@ with `LoadError: cannot load such file -- digest/keccak`. `-rtime` loads
 
 ### Discourse specs
 
-`spec/` holds the sign-in and wallet link specs. They run in a Discourse
+`spec/` holds the specs for sign-in, wallet links, changing a wallet and accounts without email. They run in a Discourse
 checkout with this plugin in `plugins/`:
 
 ```bash
@@ -445,6 +681,8 @@ mounts the wallet UI more than once or throws an uncaught error, and
 `ui/e2e/plugin-layout.spec.ts` fails when a controller or route lives in an
 `index.js` module (`controllers/siwe-auth/index.js` was built by Ember for
 both `siwe-auth` and `siwe-auth.index`, and the page mounted twice).
+`ui/e2e/no-email.spec.ts` runs the initializer for forums without email, also
+in a language that lacks the login texts.
 
 ```bash
 cd ui && npm ci --ignore-scripts && npx playwright install chromium
